@@ -108,12 +108,13 @@ async function postCapture(note) {
   const { ctx } = await extractActiveTab();
   const hasSelection = !!(ctx.selectionText && ctx.selectionText.length);
   const payload = {
+    // `kind` here is the media hint the daemon maps to source.medium.
     kind: hasSelection ? "selection" : "url",
     url: ctx.url || "",
     html: ctx.html || "",
     text: hasSelection ? ctx.selectionText : "",
-    note: (note || "").trim(),
-    app: "browser",
+    why: (note || "").trim(),
+    harness: "browser",
     title: ctx.title || "",
     author: ctx.author || "",
   };

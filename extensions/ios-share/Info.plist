@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Info.plist for the Closure Share Extension target.
+
+  Activates in the Share Sheet for a web URL, plain text, an image, or a file
+  (PDF). NSExtensionPrincipalClass points at ShareViewController; $(PRODUCT_MODULE_NAME)
+  is substituted by Xcode with the extension target's module name.
+
+  You will also need, in this target's build settings / a companion plist:
+    - App Groups capability enabling "group.com.closure.capture" (shared with
+      the container app that writes the endpoint).
+    - If you point the endpoint at a plain-http LAN address (the daemon), an
+      App Transport Security exception — see README (NSAppTransportSecurity).
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Closure</string>
+  <key>CFBundleName</key>
+  <string>Closure</string>
+  <key>NSExtension</key>
+  <dict>
+    <key>NSExtensionPointIdentifier</key>
+    <string>com.apple.share-services</string>
+    <key>NSExtensionPrincipalClass</key>
+    <string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
+    <key>NSExtensionAttributes</key>
+    <dict>
+      <key>NSExtensionActivationRule</key>
+      <dict>
+        <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
+        <integer>1</integer>
+        <key>NSExtensionActivationSupportsText</key>
+        <true/>
+        <key>NSExtensionActivationSupportsImageWithMaxCount</key>
+        <integer>1</integer>
+        <key>NSExtensionActivationSupportsFileWithMaxCount</key>
+        <integer>1</integer>
+      </dict>
+    </dict>
+  </dict>
+</dict>
+</plist>

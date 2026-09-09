@@ -53,7 +53,7 @@ async function doCapture() {
     if (resp.id) parts.push(`· ${resp.id}`);
     let line = parts.join(" ");
     const extras = [];
-    if (resp.deduped && resp.noteUpdated) extras.push("note updated");
+    if (resp.deduped && resp.whyUpdated) extras.push("why updated");
     if (resp.tier) extras.push(`tier ${resp.tier}`);
     if (extras.length) line += `\n(${extras.join(", ")})`;
     if (Array.isArray(resp.warnings) && resp.warnings.length) {
@@ -96,7 +96,7 @@ async function loadRecent() {
     titleDiv.textContent = escapeText(item.title || item.snippet || item.source || item.id);
     li.appendChild(titleDiv);
 
-    const sub = item.note || item.snippet;
+    const sub = item.why || item.snippet;
     if (sub) {
       const noteDiv = document.createElement("div");
       noteDiv.className = "r-note";

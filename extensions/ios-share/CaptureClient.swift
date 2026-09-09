@@ -10,10 +10,10 @@
 //
 //    POST {endpoint}/capture
 //    Content-Type: application/json
-//    { "kind", "url", "text", "note", "app", "title", "author" }
+//    { "kind", "url", "text", "why", "harness", "os", "title", "author" }
 //
-//    kind ∈ url | text | screenshot | pdf
-//    app  = source app if known, else "ios-share"
+//    kind ∈ url | text | screenshot | pdf   (maps to source.medium)
+//    harness = "ios-share"
 //
 //    200 { "ok": true, "id": "...", "deduped": false, "tier": "inbox",
 //          "warnings": [] }
@@ -46,7 +46,8 @@ enum CaptureKind: String, Codable {
 /// `"field": null`, so a URL capture with no note sends just `{ "kind", "url",
 /// "app" }`.
 struct CapturePayload: Codable {
-    /// One of `url | text | screenshot | pdf`.
+    /// Media type hint: one of `url | text | screenshot | pdf`. The daemon maps
+    /// this to `source.medium`.
     var kind: CaptureKind
     /// Canonical URL of the shared item, if any. For screenshots/PDFs shared
     /// as a reference this may be a `file://` URL or absent.
@@ -55,9 +56,11 @@ struct CapturePayload: Codable {
     var text: String?
     /// The single line from the user — "why this matters". The compose sheet's
     /// text field. Optional but it is the most valuable byte in the system.
-    var note: String?
-    /// Source app if known, else `"ios-share"`.
-    var app: String?
+    var why: String?
+    /// The harness that produced this capture. `"ios-share"` here.
+    var harness: String?
+    /// OS provenance. `"ios"` (or `"ipados"`).
+    var os: String?
     /// Human title of the source (e.g. the page title), if known.
     var title: String?
     /// Author / handle of the source, if known.
@@ -67,16 +70,18 @@ struct CapturePayload: Codable {
         kind: CaptureKind,
         url: String? = nil,
         text: String? = nil,
-        note: String? = nil,
-        app: String? = "ios-share",
+        why: String? = nil,
+        harness: String? = "ios-share",
+        os: String? = "ios",
         title: String? = nil,
         author: String? = nil
     ) {
         self.kind = kind
         self.url = url
         self.text = text
-        self.note = note
-        self.app = app
+        self.why = why
+        self.harness = harness
+        self.os = os
         self.title = title
         self.author = author
     }
