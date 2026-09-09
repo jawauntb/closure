@@ -1,141 +1,139 @@
 /**
- * Closure core contract — the record schema and store surface.
+ * Closure core contract — v2, the "harness dimension" collapse.
  *
- * This file is the spec. Every package (normalize, mcp-server, cli, the
- * capture extensions) codes against these types. Do NOT change the shape of
- * the public types without updating docs/ARCHITECTURE.md and every consumer,
- * because the invariants in the proposal depend on them:
+ * Ruling: outputs are captures. The n×m×… space (models × harnesses ×
+ * sessions × devices × OSes × humans × outputs) is NOT enumerated. Every
+ * record carries one schema with provenance, and the store is the fixed point.
  *
- *   hash(normalize(x)) == hash(normalize(x))   -- same thing, same record
- *   canon ⊆ store, writer(canon) == {me}       -- single writer holds
- *   load(canon) available to every model       -- no per-model re-explaining
+ * Invariants (executable in store.test.ts):
+ *   hash(normalize(x)) == hash(normalize(x))     -- same thing, same record
+ *   canon ⊆ store, writer(canon) == {me}         -- single writer (promotion)
+ *   load(canon) available to every model         -- MCP
+ *   outputs ⊆ captures                           -- a harness output is a record
+ *   ∀ harness h: load_h(canon) ⊇ outputs_of(¬h)  -- fixed point across harnesses
  */
 
-/** The kind of thing a share sheet / extension handed us. */
-export type SourceKind =
-  | 'url'
-  | 'selection'
-  | 'screenshot'
-  | 'pdf'
-  | 'tweet'
-  | 'text';
+/** What a record IS — its role. The record-level `kind`. */
+export type RecordKind = 'source' | 'output' | 'correction' | 'decision';
 
-/** Two tiers. Inbox is where captures land. Canon is the context doc I write. */
+/** The media type of a `source` capture. (Was v1's SourceKind.) */
+export type Medium = 'url' | 'selection' | 'screenshot' | 'pdf' | 'tweet' | 'text';
+
+/** The harness that produced/captured the record. Extensible; unknown → string. */
+export type Harness =
+  | 'claude-code'
+  | 'claude-chat'
+  | 'chatgpt'
+  | 'codex'
+  | 'browser'
+  | 'ios-share'
+  | 'manual'
+  | (string & {});
+
+/** OS provenance. Extensible. */
+export type OS = 'ios' | 'ipados' | 'macos' | 'windows' | 'linux' | (string & {});
+
 export type Tier = 'inbox' | 'canon';
 
-/** Schema tag stamped into every record's frontmatter. Bump on breaking change. */
-export const RECORD_SCHEMA = 'closure/record@1' as const;
+export const RECORD_SCHEMA = 'closure/record@2' as const;
 
-/**
- * Provenance for a capture. Everything a model would otherwise have to
- * reconstruct or ask me for. `url` is canonicalized before hashing.
- */
+/** Media origin of a capture — present mainly for kind:'source'. */
 export interface Source {
-  kind: SourceKind;
-  /** Canonical URL of the source, if any. */
+  medium: Medium;
   url?: string;
-  /** Author / handle, if known. */
   author?: string;
-  /** Source publish date (ISO 8601 or free text as given), if known. */
+  /** Source publish date (ISO 8601 or free text). */
   date?: string;
-  /** The app the capture came from (e.g. "Safari", "X", "Files"). */
-  app?: string;
-  /** Human title of the source. */
   title?: string;
 }
 
 /**
- * What the capture layer hands to the store. `body` is ALREADY normalized
- * markdown (the normalize package produces it). The store is dumb about
- * content; normalize owns the "strip to text" step.
+ * Provenance — the collapse. Sessions, devices, OSes, humans, harnesses stop
+ * being cases and become metadata on one record.
  */
+export interface Provenance {
+  /** q=1 for now. */
+  human?: string;
+  harness?: Harness;
+  /** Model string if known. */
+  model?: string;
+  /** Harness session id if available. */
+  session?: string;
+  /** Hostname or phone name. */
+  device?: string;
+  os?: OS;
+  /** Repo path — for kind:'output' records produced in a repo. */
+  path?: string;
+  /** ISO 8601 capture time. Always set by the store on write. */
+  capturedAt: string;
+}
+
+/** What the capture layer hands to the store. `body` is normalized markdown. */
 export interface CaptureInput {
-  source: Source;
-  /** Normalized markdown body — the content the model reads. */
+  /** Role. Default 'source'. */
+  kind?: RecordKind;
+  /** Media origin (for sources). */
+  source?: Source;
+  /** Normalized markdown body — what the model reads. */
   body: string;
-  /**
-   * The single line from me saying why this matters. The most valuable byte
-   * in the system and the only one a model can't reconstruct. Optional.
-   */
-  note?: string;
-  /**
-   * Capture timestamp override (ISO 8601). Defaults to now. Present so a
-   * replayed / imported capture keeps its original time.
-   */
+  /** The single line saying why this matters. Was v1's `note`. */
+  why?: string;
+  /** Provenance fields the caller can supply (capturedAt filled if absent). */
+  provenance?: Partial<Provenance>;
+  /** capturedAt override (ISO 8601); defaults to now. */
   created?: string;
 }
 
-/** A stored record, as materialized from a markdown file on disk. */
 export interface Record {
-  /** Short content id (16 hex chars of `hash`). Used as the filename. */
   id: string;
-  /** Full content hash (sha256 hex). The idempotence key. */
   hash: string;
-  /** Schema tag. */
   schema: typeof RECORD_SCHEMA;
+  kind: RecordKind;
   tier: Tier;
-  /** ISO 8601 capture time. */
-  created: string;
-  source: Source;
-  note?: string;
-  /** Normalized markdown body. */
+  why?: string;
+  /** Present for sources; may be absent for outputs/corrections/decisions. */
+  source?: Source;
+  provenance: Provenance;
   body: string;
-  /** Absolute path to the markdown file backing this record. */
   path: string;
 }
 
-/** Result of a capture. `deduped` is true when the content already existed. */
 export interface CaptureResult {
   record: Record;
-  /** True when hash already existed — the idempotence invariant fired. */
   deduped: boolean;
-  /** True when an existing record's note was updated by this capture. */
-  noteUpdated: boolean;
+  /** True when an existing record's `why` was refreshed by this capture. */
+  whyUpdated: boolean;
 }
 
-/** A single search hit. Higher `score` is more relevant. */
 export interface SearchResult {
   record: Record;
   score: number;
-  /** Short excerpt around the best match, for display. */
   snippet: string;
 }
 
 export interface SearchOptions {
-  /** Which tier(s) to search. Default: 'canon' — models read canon by default. */
   tier?: Tier | 'all';
-  /** Max results. Default 10. */
   limit?: number;
+  /** Restrict to one or more record kinds. */
+  kind?: RecordKind | RecordKind[];
 }
 
 export interface ListOptions {
   tier?: Tier | 'all';
+  kind?: RecordKind | RecordKind[];
 }
 
 export interface RecentOptions {
   tier?: Tier | 'all';
+  kind?: RecordKind | RecordKind[];
 }
 
-/**
- * The store surface. One implementation lives in ./store.ts.
- *
- * Writer discipline: `capture` and `promote` are the ONLY writers. The MCP
- * load layer is constructed read-only and must never call them — that is how
- * `writer(canon) == {me}` is enforced in code, not just convention.
- */
 export interface StoreApi {
-  /** Idempotent capture. Same normalized content → same record, no duplicate. */
   capture(input: CaptureInput): CaptureResult;
-  /** Move a record from inbox to canon. The single-writer promotion. */
   promote(id: string): Record;
-  /** Demote a record from canon back to inbox (undo a promotion). */
   demote(id: string): Record;
-  /** Fetch one record by id (searches both tiers). */
   get(id: string): Record | null;
-  /** List records. Default: canon. */
   list(opts?: ListOptions): Record[];
-  /** Full-text-ish search. Default tier: canon. */
   search(query: string, opts?: SearchOptions): SearchResult[];
-  /** N most recent records by capture time. Default tier: canon. */
   recent(n: number, opts?: RecentOptions): Record[];
 }

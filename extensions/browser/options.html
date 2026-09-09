@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Closure Capture — Options</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --fg: #1b1b1f;
+        --muted: #6b6b73;
+        --border: #e2e2e7;
+        --field-bg: #f6f6f8;
+        --accent: #3b5bdb;
+        --accent-fg: #ffffff;
+        --ok: #2b8a3e;
+        --err: #c92a2a;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1b1b1f;
+          --fg: #ececf1;
+          --muted: #9a9aa4;
+          --border: #34343b;
+          --field-bg: #26262b;
+          --accent: #748ffc;
+          --accent-fg: #10131a;
+          --ok: #69db7c;
+          --err: #ff8787;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      .wrap { max-width: 520px; margin: 0 auto; padding: 32px 20px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      p.sub { color: var(--muted); margin: 0 0 24px; }
+      label { display: block; font-weight: 600; margin-bottom: 6px; }
+      .row { display: flex; gap: 8px; }
+      input[type="text"] {
+        flex: 1 1 auto; min-width: 0;
+        padding: 9px 11px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--field-bg);
+        color: var(--fg);
+        font: inherit;
+      }
+      input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+      button {
+        padding: 9px 16px; border: none; border-radius: 8px;
+        font: inherit; font-weight: 600; cursor: pointer;
+      }
+      .primary { background: var(--accent); color: var(--accent-fg); }
+      .ghost {
+        background: transparent; color: var(--fg);
+        border: 1px solid var(--border);
+      }
+      button:hover { filter: brightness(1.05); }
+      .hint { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+      .msg { margin-top: 16px; font-size: 13px; min-height: 1.4em; white-space: pre-line; }
+      .msg.ok { color: var(--ok); }
+      .msg.err { color: var(--err); }
+      .actions { display: flex; gap: 10px; margin-top: 20px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Closure Capture</h1>
+      <p class="sub">Point the extension at your local Closure capture daemon.</p>
+
+      <label for="endpoint">Daemon endpoint</label>
+      <div class="row">
+        <input
+          id="endpoint"
+          type="text"
+          spellcheck="false"
+          placeholder="http://127.0.0.1:8787"
+        />
+      </div>
+      <p class="hint">
+        Default: <code>http://127.0.0.1:8787</code>. Start the daemon with
+        <code>closure daemon</code>. Only <code>127.0.0.1</code> and
+        <code>localhost</code> hosts are permitted.
+      </p>
+
+      <div class="actions">
+        <button id="save" class="primary" type="button">Save</button>
+        <button id="test" class="ghost" type="button">Test connection</button>
+      </div>
+
+      <p id="msg" class="msg" role="status" aria-live="polite"></p>
+    </div>
+
+    <script src="options.js"></script>
+  </body>
+</html>

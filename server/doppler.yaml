@@ -1,0 +1,13 @@
+# Doppler project/config for the Closure server.
+#
+# Secrets (Stripe keys, the license signing secret, Railway token) live in
+# Doppler, not in this repo. `doppler setup` reads this file to bind the local
+# directory to the right project/config, then `doppler run -- <cmd>` injects
+# them as env vars — the app only ever reads process.env, so nothing here needs
+# to change to switch between local, staging and prod.
+#
+# Adjust `project` to wherever the Closure secrets actually live (e.g. a
+# dedicated `closure` project, or `shared`). `config: prd` is production.
+setup:
+  project: closure
+  config: prd

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>Closure Capture</title>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <span class="brand">
+          <span class="dot" aria-hidden="true"></span>
+          Closure
+        </span>
+        <a
+          id="options-link"
+          class="gear"
+          href="#"
+          title="Options"
+          aria-label="Open options"
+          >&#9881;</a
+        >
+      </header>
+
+      <form id="capture-form" autocomplete="off">
+        <input
+          id="note"
+          type="text"
+          name="note"
+          placeholder="why does this matter? (optional)"
+          autofocus
+          aria-label="Why does this matter"
+        />
+        <button id="capture-btn" type="submit">Capture</button>
+      </form>
+
+      <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+
+      <section id="recent-section" class="recent" hidden>
+        <h2 class="recent-title">Recent</h2>
+        <ul id="recent-list" class="recent-list"></ul>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

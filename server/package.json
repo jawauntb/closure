@@ -1,0 +1,30 @@
+{
+  "name": "@closure/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Closure Pro/Cloud monetization + deploy backend: marketing site, Stripe checkout, license issuance/verification.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "start:doppler": "doppler run -- node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "dev:doppler": "doppler run -- tsx watch src/index.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "stripe": "^16.12.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.15",
+    "typescript": "^5.5.4",
+    "vitest": "^2.1.9",
+    "tsx": "^4.16.5"
+  }
+}

@@ -1,0 +1,15 @@
+# Optional Nixpacks config, used when Railway's builder is set to NIXPACKS
+# (see railway.json). Pins the Node version and makes the install/build/start
+# steps explicit rather than relying entirely on Nixpacks' auto-detection.
+
+[phases.setup]
+nixPkgs = ["nodejs_20"]
+
+[phases.install]
+cmds = ["npm ci"]
+
+[phases.build]
+cmds = ["npm run build"]
+
+[start]
+cmd = "npm start"

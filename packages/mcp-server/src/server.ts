@@ -21,7 +21,7 @@
  */
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Record, Source, SearchResult, Store, Tier } from '@closure/core';
+import type { Record, SearchResult, Store, Tier } from '@closure/core';
 import { normalize as realNormalize } from '@closure/normalize';
 
 type NormalizeFn = typeof import('@closure/normalize').normalize;
@@ -44,7 +44,7 @@ function toStoreTier(tier: TierArg): Tier | 'all' {
 
 /** A record's display title: an explicit source title, else its first body line. */
 export function recordTitle(record: Record): string {
-  const title = record.source.title?.trim();
+  const title = record.source?.title?.trim();
   if (title) return title;
   const firstLine = record.body
     .split('\n')
@@ -53,22 +53,28 @@ export function recordTitle(record: Record): string {
   return firstLine && firstLine.length > 0 ? clip(firstLine, 100) : '(untitled)';
 }
 
-/** A one-line source descriptor: kind plus the most identifying provenance. */
-export function sourceLine(source: Source): string {
-  const { kind, url, author } = source;
-  const parts: string[] = [kind];
-  if (author) parts.push(author);
-  if (url) parts.push(url);
+/**
+ * A one-line provenance descriptor. Leads with the record kind, then the media
+ * origin (medium/author/url) for sources, and the harness/path for outputs —
+ * so a model reading canon sees WHERE a record came from without a second call.
+ */
+export function sourceLine(record: Record): string {
+  const parts: string[] = [record.kind];
+  if (record.source) {
+    parts.push(record.source.medium);
+    if (record.source.author) parts.push(record.source.author);
+    if (record.source.url) parts.push(record.source.url);
+  }
+  const p = record.provenance;
+  if (p.harness) parts.push(`via ${p.harness}`);
+  if (p.path) parts.push(p.path);
   return parts.join(' · ');
 }
 
-/** One list entry: title, source, optional note, id, and a snippet. */
+/** One list entry: title, provenance, optional why, id, and a snippet. */
 function formatHit(record: Record, snippet: string): string {
-  const lines = [
-    recordTitle(record),
-    `  source: ${sourceLine(record.source)}`,
-  ];
-  if (record.note) lines.push(`  note: ${record.note}`);
+  const lines = [recordTitle(record), `  ${sourceLine(record)}`];
+  if (record.why) lines.push(`  why: ${record.why}`);
   lines.push(`  id: ${record.id}`);
   if (snippet) lines.push(`  ${snippet}`);
   return lines.join('\n');
@@ -124,11 +130,12 @@ export function runGet(store: Store, args: GetArgs): string {
   }
   const header = [
     `id: ${record.id}`,
+    `kind: ${record.kind}`,
     `tier: ${record.tier}`,
-    `source: ${sourceLine(record.source)}`,
-    `created: ${record.created}`,
+    `source: ${sourceLine(record)}`,
+    `captured_at: ${record.provenance.capturedAt}`,
   ];
-  if (record.note) header.push(`note: ${record.note}`);
+  if (record.why) header.push(`why: ${record.why}`);
   return [header.join('\n'), '', record.body].join('\n');
 }
 
@@ -152,12 +159,13 @@ export async function runSendToChat(
   const { input, warnings } = await normalizeFn({
     url: args.url,
     text: args.text,
-    note: args.note,
+    why: args.note,
   });
 
-  const header = `source: ${sourceLine(input.source)}`;
-  const parts = [header];
-  if (input.note) parts.push(`note: ${input.note}`);
+  const medium = input.source?.medium ?? 'text';
+  const src = input.source?.url ? `${medium} · ${input.source.url}` : medium;
+  const parts = [`source: ${src}`];
+  if (input.why) parts.push(`why: ${input.why}`);
   if (warnings.length > 0) parts.push(`warnings: ${warnings.join('; ')}`);
   parts.push('', input.body || '(no content extracted)');
   return parts.join('\n');

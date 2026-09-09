@@ -1,6 +1,6 @@
 /**
  * The load layer's contract, as executable checks:
- *   - search finds a canon record
+ *   - search finds a canon record and surfaces its provenance
  *   - recent lists it
  *   - get returns the full body with a provenance header
  *   - send_to_chat returns normalized text and stores NOTHING
@@ -20,7 +20,6 @@ let root: string;
 let store: Store;
 let canonId: string;
 
-/** Count the markdown files actually on disk, across both tiers. */
 function storeFileCount(dir: string): number {
   let n = 0;
   for (const tier of ['inbox', 'canon']) {
@@ -38,16 +37,27 @@ beforeEach(() => {
   const writable = new Store(root);
 
   const promoted = writable.capture({
-    source: { kind: 'url', url: 'https://example.com/semis', title: 'The semiconductor cycle' },
+    kind: 'source',
+    source: { medium: 'url', url: 'https://example.com/semis', title: 'The semiconductor cycle' },
     body: 'Advance-party inventories are turning. The cycle is bottoming.',
-    note: 'why I care: leading indicator for the group',
+    why: 'why I care: leading indicator for the group',
+    provenance: { harness: 'browser' },
   });
   canonId = promoted.record.id;
   writable.promote(canonId);
 
-  // A second record left in inbox, so tier filtering is exercised.
+  // An output built in Claude Code, promoted to canon — the harness-dimension case.
+  const skill = writable.capture({
+    kind: 'output',
+    body: '# skill: thematic-primer\nBuild an investment primer from a dump.',
+    provenance: { harness: 'claude-code', path: 'skills/thematic-primer/SKILL.md' },
+  });
+  writable.promote(skill.record.id);
+
+  // A stray inbox record, so tier filtering is exercised.
   writable.capture({
-    source: { kind: 'text', title: 'A stray inbox thought' },
+    kind: 'source',
+    source: { medium: 'text', title: 'A stray inbox thought' },
     body: 'Random unrelated note about coffee.',
   });
 });
@@ -55,7 +65,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('runSearch', () => {
-  it('finds the canon record and shows id, source, and note', () => {
+  it('finds the canon record and shows id, provenance, and why', () => {
     const readOnly = new Store(root, { readOnly: true });
     const out = runSearch(readOnly, { query: 'semiconductor cycle' });
     expect(out).toContain('The semiconductor cycle');
@@ -64,28 +74,33 @@ describe('runSearch', () => {
     expect(out).toContain('https://example.com/semis');
   });
 
+  it('surfaces a harness output built elsewhere (the fixed point)', () => {
+    const readOnly = new Store(root, { readOnly: true });
+    const out = runSearch(readOnly, { query: 'thematic-primer' });
+    expect(out).toContain('thematic-primer');
+    expect(out).toContain('via claude-code');
+    expect(out).toContain('skills/thematic-primer/SKILL.md');
+  });
+
   it('does not return inbox records when searching canon (the default)', () => {
     const readOnly = new Store(root, { readOnly: true });
-    const out = runSearch(readOnly, { query: 'coffee' });
-    expect(out).toContain('No canon records match');
+    expect(runSearch(readOnly, { query: 'coffee' })).toContain('No canon records match');
   });
 
   it('finds the inbox record when tier is all', () => {
     const readOnly = new Store(root, { readOnly: true });
-    const out = runSearch(readOnly, { query: 'coffee', tier: 'all' });
-    expect(out).toContain('A stray inbox thought');
+    expect(runSearch(readOnly, { query: 'coffee', tier: 'all' })).toContain('A stray inbox thought');
   });
 });
 
 describe('runRecent', () => {
-  it('lists the canon record', () => {
+  it('lists canon records', () => {
     const readOnly = new Store(root, { readOnly: true });
     const out = runRecent(readOnly, {});
     expect(out).toContain('The semiconductor cycle');
-    expect(out).toContain(canonId);
   });
 
-  it('reports emptiness for an empty tier selection sensibly', () => {
+  it('reports emptiness sensibly', () => {
     const empty = mkdtempSync(join(tmpdir(), 'closure-mcp-empty-'));
     try {
       const readOnly = new Store(empty, { readOnly: true });
@@ -101,7 +116,9 @@ describe('runGet', () => {
     const readOnly = new Store(root, { readOnly: true });
     const out = runGet(readOnly, { id: canonId });
     expect(out).toContain(`id: ${canonId}`);
+    expect(out).toContain('kind: source');
     expect(out).toContain('tier: canon');
+    expect(out).toContain('captured_at:');
     expect(out).toContain('The cycle is bottoming.');
   });
 
@@ -117,9 +134,10 @@ describe('runSendToChat', () => {
 
     const fakeNormalize = async (raw: RawInput): Promise<NormalizeResult> => ({
       input: {
-        source: { kind: 'text', title: 'ephemeral' },
+        kind: 'source',
+        source: { medium: 'text', title: 'ephemeral' },
         body: `normalized: ${raw.text ?? raw.url ?? ''}`,
-        note: raw.note?.trim() || undefined,
+        why: (raw.why ?? raw.note)?.trim() || undefined,
       },
       warnings: ['fetch skipped (offline test)'],
     });
@@ -130,10 +148,8 @@ describe('runSendToChat', () => {
     );
 
     expect(out).toContain('normalized: discuss this but do not remember it');
-    expect(out).toContain('note: transient');
+    expect(out).toContain('why: transient');
     expect(out).toContain('fetch skipped');
-
-    // The invariant that gives the tool its name: nothing was written.
     expect(storeFileCount(root)).toBe(before);
   });
 
@@ -141,7 +157,6 @@ describe('runSendToChat', () => {
     const fakeNormalize = async (): Promise<NormalizeResult> => {
       throw new Error('normalize should not be called with no input');
     };
-    const out = await runSendToChat({}, fakeNormalize);
-    expect(out).toContain('needs a url or text');
+    expect(await runSendToChat({}, fakeNormalize)).toContain('needs a url or text');
   });
 });

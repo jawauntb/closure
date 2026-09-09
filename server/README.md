@@ -1,0 +1,90 @@
+# @closure/server — Closure Pro / Cloud backend
+
+The paid tier's backend: it serves the marketing site (`../web`), runs **Stripe
+Checkout**, issues and verifies **signed license keys**, and deploys to
+**Railway**. The open core (CLI, MCP server, browser extension, your folder of
+markdown) stays free and local — this server only gates the hosted conveniences
+(sync, the native iOS app, backup).
+
+Nothing here fabricates a payment or a key. Without real Stripe credentials the
+billing endpoints return `503 { "error": "billing not configured" }` on
+purpose.
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET`  | `/api/health` | Liveness — `{ ok: true }`. |
+| `POST` | `/api/checkout` | Create a Stripe Checkout Session (subscription). Body may include `email`, `success_url`, `cancel_url`. Returns `{ url }`. |
+| `POST` | `/api/webhook` | Stripe webhook (raw-body signature verified). On `checkout.session.completed`, issues a license and persists it. |
+| `POST` | `/api/license/verify` | Body `{ key }` → `{ valid, tier?, email? }`. |
+| `GET`  | `/api/license/:key` | Same, as a GET convenience. |
+| `GET`  | `/` + static | Serves `../web` (the landing page), with a placeholder if it's absent. |
+
+### License keys
+Keys are **signed**, so the CLI can verify one offline (no network) while the
+server also tracks issuance for revocation. Format: `CLO-<base32 payload>-<hmac>`,
+where the payload encodes `{ tier, iss (issued-at), id }` and the HMAC-SHA256 is
+over the payload using `LICENSE_SIGNING_SECRET`. `verifyLicenseSignature()`
+checks the signature; the server additionally confirms the key is still
+recognized in its store.
+
+## Configuration — secrets live in Doppler
+
+Secrets are **not** in this repo. They live in **Doppler** (the `prd` config).
+The app only reads `process.env`, so any injector works; Doppler is the one we
+use.
+
+Env vars (see `.env.example`): `PORT`, `BASE_URL`, `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID`, `LICENSE_SIGNING_SECRET`,
+`LICENSE_DB`.
+
+### Local dev with Doppler
+```bash
+doppler login                      # once, on your machine
+doppler setup                      # reads ./doppler.yaml → project/config (prd)
+npm install
+npm run build
+npm run dev:doppler                # = doppler run -- tsx watch src/index.ts
+```
+`doppler.yaml` points at `project: closure, config: prd` — adjust it if the
+Closure secrets live in a different Doppler project (e.g. `shared`).
+
+### Local dev without Doppler
+```bash
+cp .env.example .env               # fill in real values
+npm install && npm run build && npm start
+```
+
+## Stripe setup
+1. Create a **Product** with a recurring **Price**; copy the price id → `STRIPE_PRICE_ID`.
+2. Copy your secret key → `STRIPE_SECRET_KEY` (store it in Doppler `prd`).
+3. Add a **webhook endpoint** pointing at `https://<your-host>/api/webhook`,
+   subscribe to `checkout.session.completed`, and copy its signing secret →
+   `STRIPE_WEBHOOK_SECRET`.
+
+## Deploy to Railway
+
+Two ways to get the secrets in — pick one:
+
+- **Doppler → Railway integration (recommended).** In Doppler, add a Railway
+  integration on the `prd` config; it syncs the secrets into the Railway
+  service's variables automatically. Railway then runs `npm run build` / `npm
+  start` and the app reads them from `process.env`.
+- **`doppler run` in the container.** Set a single `DOPPLER_TOKEN` service-token
+  variable in Railway, ensure the Doppler CLI is present (add it in the
+  `Dockerfile`), and use `npm run start:doppler` as the start command.
+
+Deploy config is included: `railway.json`, `nixpacks.toml`, and a `Dockerfile`
+(+ `.dockerignore`). Set the service **root** to `closure/server`. To serve the
+marketing site from the same service, ship `closure/web` alongside (it's
+referenced at `../web`).
+
+> Railway's filesystem is ephemeral, so the file-based `LICENSE_DB` resets on
+> redeploy. For production, point `LICENSE_DB` at a mounted volume or swap
+> `src/store.ts` for Postgres — the store interface is intentionally small.
+
+## Tests
+```bash
+npm test    # license issuance/verification, tamper + wrong-secret rejection
+```
