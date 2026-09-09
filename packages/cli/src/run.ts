@@ -32,6 +32,13 @@ import {
   installLicenseKey,
   verifyLicense,
 } from './license.js';
+import {
+  findRecordingsDir,
+  metaToCaptureInput,
+  scanRecordings,
+  watchRecordings,
+  type DiscoveredRecording,
+} from './superwhisper.js';
 
 export interface Io {
   cwd?: string;
@@ -89,6 +96,12 @@ Commands:
   daemon                  Start the local capture HTTP server.
       --port <n>          Port (default $CLOSURE_PORT or ${DEFAULT_PORT}).
   serve | mcp             Start the MCP server on stdio.
+  superwhisper-import     Ingest every Superwhisper dictation folder into the store.
+      --dir <path>        Recordings dir override (default: iCloud → local).
+      --watch             Run a watcher and ingest new dictations as they land.
+      --dry-run           Print what would be captured; don't write.
+      --limit <n>         Cap for first-time backfills.
+      --json              Emit JSON.
   license <key>           Install a license key (writes ~/.closure/license).
   license status          Show the current license state / trial remaining.
   help                    Show this help.
@@ -160,6 +173,8 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       case 'serve':
       case 'mcp':
         return cmdServe(ctx);
+      case 'superwhisper-import':
+        return await cmdSuperwhisperImport(rest, ctx);
       case 'license':
         return await cmdLicense(rest, ctx);
       default:
@@ -510,5 +525,150 @@ async function cmdServe(ctx: Ctx): Promise<number> {
       resolve(1);
     });
     child.on('exit', (code) => resolve(code ?? 0));
+  });
+}
+
+async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> {
+  const { values } = parse(args, {
+    dir: { type: 'string' },
+    watch: { type: 'boolean' },
+    'dry-run': { type: 'boolean' },
+    limit: { type: 'string' },
+    json: { type: 'boolean' },
+  });
+
+  const dir = findRecordingsDir(ctx.env, values.dir as string | undefined);
+  if (!dir) {
+    ctx.err(
+      "no Superwhisper recordings dir found. Tried iCloud + ~/Documents/superwhisper/recordings; pass --dir <path> or set $SUPERWHISPER_DIR.",
+    );
+    return 1;
+  }
+
+  // Gate once for the whole batch. A batch import spends at most one trial slot,
+  // so backfilling 50 dictations doesn't nuke a 20-capture trial.
+  const gate = await checkCaptureAllowed({ env: ctx.env, fetchImpl: ctx.fetchImpl, now: ctx.now });
+  if (!gate.allowed) {
+    if (values.json) {
+      ctx.out(JSON.stringify({ error: gate.reason, message: gate.message }));
+    } else {
+      ctx.err(gate.message);
+    }
+    return 1;
+  }
+
+  const limit = values.limit ? Number.parseInt(values.limit as string, 10) : undefined;
+  const dryRun = Boolean(values['dry-run']);
+  const asJson = Boolean(values.json);
+  const store = dryRun ? null : openStore(ctx);
+
+  const ingested: Array<{
+    id?: string;
+    folderName: string;
+    deduped: boolean;
+    title: string;
+    session?: string;
+  }> = [];
+  const skipped: Array<{ folderName: string; reason: string }> = [];
+
+  let count = 0;
+  for (const rec of scanRecordings(dir)) {
+    if (limit !== undefined && count >= limit) break;
+    if (!rec.transcript) {
+      skipped.push({ folderName: rec.folderName, reason: 'empty-transcript' });
+      continue;
+    }
+    const input = metaToCaptureInput(rec, ctx.env);
+    if (!input) {
+      skipped.push({ folderName: rec.folderName, reason: 'no-input' });
+      continue;
+    }
+    count += 1;
+    const title = (input.source?.title ?? '').slice(0, 80);
+    if (dryRun || !store) {
+      ingested.push({
+        folderName: rec.folderName,
+        deduped: false,
+        title,
+        session: input.provenance?.session,
+      });
+      continue;
+    }
+    const result = store.capture(input);
+    ingested.push({
+      id: result.record.id,
+      folderName: rec.folderName,
+      deduped: result.deduped,
+      title,
+      session: result.record.provenance.session,
+    });
+  }
+
+  // Bump trial once for a real (non-dry-run) batch that actually captured
+  // something.
+  let trialRemaining: number | undefined;
+  if (!dryRun && ingested.some((i) => !i.deduped) && gate.reason === 'trial') {
+    const bumped = bumpTrialState(ctx.env, ctx.now);
+    const trialLimit = Number.parseInt(ctx.env.CLOSURE_TRIAL_LIMIT ?? '', 10) || 20;
+    trialRemaining = Math.max(0, trialLimit - bumped.count);
+  }
+
+  if (asJson) {
+    ctx.out(
+      JSON.stringify({
+        dir,
+        dryRun,
+        ingested,
+        skipped,
+        trial: trialRemaining !== undefined ? { remaining: trialRemaining } : undefined,
+      }),
+    );
+  } else {
+    const newCount = ingested.filter((i) => !i.deduped).length;
+    const dedupCount = ingested.length - newCount;
+    ctx.out(
+      `${dryRun ? '[dry-run] ' : ''}superwhisper: ${newCount} new, ${dedupCount} already in store, ${skipped.length} skipped  (dir: ${dir})`,
+    );
+    for (const i of ingested.slice(0, 20)) {
+      const flag = i.deduped ? 'dup   ' : 'ingest';
+      ctx.out(`  ${flag}  ${i.folderName}  ${i.title || '(no title)'}`);
+    }
+    if (ingested.length > 20) ctx.out(`  … ${ingested.length - 20} more`);
+    if (trialRemaining !== undefined && trialRemaining <= 5) {
+      ctx.err(`(${trialRemaining} trial captures left — ${buyUrl(ctx.env)})`);
+    }
+  }
+
+  if (!values.watch) return 0;
+
+  if (dryRun) {
+    ctx.err('--watch is ignored with --dry-run');
+    return 0;
+  }
+  if (!store) return 1;
+
+  ctx.err(`superwhisper-import watching ${dir}  (Ctrl-C to stop)`);
+  const watcher = watchRecordings(dir, (rec: DiscoveredRecording) => {
+    const input = metaToCaptureInput(rec, ctx.env);
+    if (!input) return;
+    try {
+      const result = store.capture(input);
+      const title = (input.source?.title ?? '').slice(0, 80);
+      ctx.out(
+        `${result.deduped ? 'dup   ' : 'ingest'}  ${rec.folderName}  ${title || '(no title)'}`,
+      );
+    } catch (e) {
+      ctx.err(`error capturing ${rec.folderName}: ${(e as Error).message}`);
+    }
+  });
+
+  // Stay alive until SIGINT/SIGTERM.
+  return await new Promise<number>((resolve) => {
+    const stop = (): void => {
+      watcher.close();
+      resolve(0);
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
   });
 }

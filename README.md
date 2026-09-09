@@ -76,6 +76,27 @@ node packages/cli/dist/index.js daemon        # http://127.0.0.1:8787
 
 Store location: `$CLOSURE_STORE`, else `~/.closure/store`.
 
+### Superwhisper as a native source
+
+Every Superwhisper dictation is already a folder of `{output.wav, meta.json}` on
+disk — that's context that exists. Closure treats it as a first-class source.
+
+```bash
+closure superwhisper-import              # one-shot: ingest every ready dictation
+closure superwhisper-import --dry-run    # show what would land; don't write
+closure superwhisper-import --watch      # daemon: ingest each new dictation as it lands
+```
+
+Each dictation lands as a `kind: source` record with `provenance.harness =
+"superwhisper"`, the transcript as the body, and the source audio path
+preserved under `provenance.voiceFile`. Same store as everything else, same
+MCP surface — every model you touch already knows what you just said.
+
+The recordings dir is auto-detected: iCloud (`~/Library/Mobile
+Documents/iCloud~com~superwhisper~superwhisper/Documents/recordings`) first,
+then the local Mac app (`~/Documents/superwhisper/recordings`). Override with
+`--dir <path>` or `$SUPERWHISPER_DIR`.
+
 ### Licensing
 
 Closure has a **20-capture free trial** — the first 20 `closure capture` runs on a
