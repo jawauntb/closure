@@ -1,0 +1,16 @@
+node_modules
+server/node_modules
+server/dist
+server/data
+server/*.log
+packages
+extensions
+shims
+examples
+docs
+package-lock.json
+package.json
+tsconfig.base.json
+.gitignore
+LICENSE
+README.md
