@@ -39,6 +39,15 @@ import {
   watchRecordings,
   type DiscoveredRecording,
 } from './superwhisper.js';
+import {
+  defaultDbPath,
+  iterateMessages,
+  markPrivacyNoticeShown,
+  messageToCaptureInput,
+  openReadOnly,
+  PRIVACY_NOTICE,
+  shouldShowPrivacyNotice,
+} from './imessage.js';
 
 export interface Io {
   cwd?: string;
@@ -101,6 +110,12 @@ Commands:
       --watch             Run a watcher and ingest new dictations as they land.
       --dry-run           Print what would be captured; don't write.
       --limit <n>         Cap for first-time backfills.
+      --json              Emit JSON.
+  imessage-import         Ingest iMessage history (~/Library/Messages/chat.db) into the store.
+      --db <path>         chat.db override (default: $IMESSAGE_DB or ~/Library/Messages/chat.db).
+      --since <date>      ISO date; default: since the last captured iMessage, else all.
+      --limit <n>         Cap for first-time backfills (default 1000).
+      --dry-run           Print what would be captured; don't write.
       --json              Emit JSON.
   license <key>           Install a license key (writes ~/.closure/license).
   license status          Show the current license state / trial remaining.
@@ -175,6 +190,8 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
         return cmdServe(ctx);
       case 'superwhisper-import':
         return await cmdSuperwhisperImport(rest, ctx);
+      case 'imessage-import':
+        return await cmdImessageImport(rest, ctx);
       case 'license':
         return await cmdLicense(rest, ctx);
       default:
@@ -671,4 +688,141 @@ async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> 
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   });
+}
+
+/** The capturedAt of the most recently captured iMessage record already in the
+ *  store (any tier), or undefined if none. Used to compute the default
+ *  `--since` cursor for a backfill. */
+function mostRecentImessageCapturedAt(store: Store): string | undefined {
+  let latest: string | undefined;
+  for (const record of store.list({ tier: 'all' })) {
+    if (record.provenance.harness !== 'imessage') continue;
+    const at = record.provenance.capturedAt;
+    if (!latest || at > latest) latest = at;
+  }
+  return latest;
+}
+
+async function cmdImessageImport(args: string[], ctx: Ctx): Promise<number> {
+  const { values } = parse(args, {
+    db: { type: 'string' },
+    since: { type: 'string' },
+    limit: { type: 'string' },
+    'dry-run': { type: 'boolean' },
+    json: { type: 'boolean' },
+  });
+
+  const dbPath = (values.db as string | undefined) ?? defaultDbPath(ctx.env);
+  let db: ReturnType<typeof openReadOnly>;
+  try {
+    db = openReadOnly(dbPath);
+  } catch (e) {
+    ctx.err((e as Error).message);
+    return 1;
+  }
+
+  // Gate once for the whole batch. A batch import spends at most one trial slot,
+  // so backfilling thousands of messages doesn't nuke a 20-capture trial.
+  const gate = await checkCaptureAllowed({ env: ctx.env, fetchImpl: ctx.fetchImpl, now: ctx.now });
+  if (!gate.allowed) {
+    db.close();
+    if (values.json) {
+      ctx.out(JSON.stringify({ error: gate.reason, message: gate.message }));
+    } else {
+      ctx.err(gate.message);
+    }
+    return 1;
+  }
+
+  if (values.since && Number.isNaN(Date.parse(values.since as string))) {
+    db.close();
+    ctx.err(`invalid --since date: ${values.since as string}`);
+    return 2;
+  }
+
+  const dryRun = Boolean(values['dry-run']);
+  const asJson = Boolean(values.json);
+  const limit = values.limit ? Number.parseInt(values.limit as string, 10) : 1000;
+
+  // Read-only peek at the store to find the default `--since` cursor. Never
+  // mutates the store (readOnly:true skips the inbox/canon mkdir too).
+  const readStore = new Store(resolveStoreRoot(ctx.env), { readOnly: true });
+  const sinceEpochMs = values.since
+    ? Date.parse(values.since as string)
+    : (() => {
+        const latest = mostRecentImessageCapturedAt(readStore);
+        return latest ? Date.parse(latest) : undefined;
+      })();
+
+  const store = dryRun ? null : openStore(ctx);
+
+  const ingested: Array<{ guid: string; deduped: boolean; title: string; session?: string }> = [];
+  const skipped: Array<{ guid: string; reason: string }> = [];
+
+  let scanned = 0;
+  for (const row of iterateMessages(db, { sinceEpochMs, limit })) {
+    scanned += 1;
+    const input = messageToCaptureInput(row);
+    if (!input) {
+      skipped.push({ guid: row.guid, reason: 'no-body' });
+      continue;
+    }
+    const title = (input.source?.title ?? '').slice(0, 80);
+    if (dryRun || !store) {
+      ingested.push({ guid: row.guid, deduped: false, title, session: input.provenance?.session });
+      continue;
+    }
+    const result = store.capture(input);
+    ingested.push({
+      guid: row.guid,
+      deduped: result.deduped,
+      title,
+      session: result.record.provenance.session,
+    });
+  }
+  db.close();
+
+  // Bump trial once for a real (non-dry-run) batch that actually captured
+  // something.
+  let trialRemaining: number | undefined;
+  if (!dryRun && ingested.some((i) => !i.deduped) && gate.reason === 'trial') {
+    const bumped = bumpTrialState(ctx.env, ctx.now);
+    const trialLimit = Number.parseInt(ctx.env.CLOSURE_TRIAL_LIMIT ?? '', 10) || 20;
+    trialRemaining = Math.max(0, trialLimit - bumped.count);
+  }
+
+  // Privacy: iMessage content is intimate/personal. Warn once per $CLOSURE_HOME.
+  if (!dryRun && shouldShowPrivacyNotice(ctx.env)) {
+    ctx.err(PRIVACY_NOTICE);
+    markPrivacyNoticeShown(ctx.env);
+  }
+
+  if (asJson) {
+    ctx.out(
+      JSON.stringify({
+        db: dbPath,
+        dryRun,
+        scanned,
+        ingested,
+        skipped,
+        trial: trialRemaining !== undefined ? { remaining: trialRemaining } : undefined,
+      }),
+    );
+  } else {
+    const newCount = ingested.filter((i) => !i.deduped).length;
+    const dedupCount = ingested.length - newCount;
+    ctx.out(
+      `${dryRun ? '[dry-run] ' : ''}imessage: ${newCount} new, ${dedupCount} already in store, ${skipped.length} skipped  (db: ${dbPath})`,
+    );
+    for (const i of ingested.slice(0, 20)) {
+      const flag = i.deduped ? 'dup   ' : 'ingest';
+      ctx.out(`  ${flag}  ${i.guid}  ${i.title || '(no text)'}`);
+    }
+    if (ingested.length > 20) ctx.out(`  … ${ingested.length - 20} more`);
+    if (trialRemaining !== undefined && trialRemaining <= 5) {
+      ctx.err(`(${trialRemaining} trial captures left — ${buyUrl(ctx.env)})`);
+    }
+  }
+
+  return 0;
 }

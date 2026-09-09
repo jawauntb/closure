@@ -97,6 +97,34 @@ Documents/iCloud~com~superwhisper~superwhisper/Documents/recordings`) first,
 then the local Mac app (`~/Documents/superwhisper/recordings`). Override with
 `--dir <path>` or `$SUPERWHISPER_DIR`.
 
+### iMessage capture
+
+`~/Library/Messages/chat.db` is probably your biggest single volume of
+pre-existing personal context — years of your own thinking, already on disk.
+Closure reads it read-only and treats every message as a first-class source.
+
+```bash
+closure imessage-import                                   # backfill: since last import, or all (capped)
+closure imessage-import --since 2026-09-01 --limit 100     # bound a specific window
+```
+
+Each message lands as a `kind: source` record with `provenance.harness =
+"imessage"`, `provenance.session` set to the thread's chat guid, and
+sender/direction (`in`/`out`) carried alongside. Text only in this pass —
+attachments, images, and reactions are out of scope. Reruns are safe: content
+hashing dedupes, and with no `--since` given the next run starts from the
+last message already captured, so a bare rerun only touches new traffic.
+
+**Requires Full Disk Access** for the terminal you run `closure` from
+(System Settings → Privacy & Security → Full Disk Access) — macOS won't let
+anything read `chat.db` without it. Override the db location with `--db
+<path>` or `$IMESSAGE_DB`.
+
+**Privacy warning:** iMessage history includes intimate, personal
+conversations. Records stay in `~/.closure/store` on this machine only.
+Cloud sync (when it ships) will never sync raw iMessage records without
+envelope encryption.
+
 ### Licensing
 
 Closure has a **20-capture free trial** — the first 20 `closure capture` runs on a
