@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
 import Stripe from "stripe";
 import { issueLicense, verifyLicenseSignature, type LicenseTier } from "./license.js";
-import { sendLicenseEmail } from "./email.js";
 import * as store from "./store.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -156,15 +155,6 @@ export function createApp(): Express {
                   ? session.subscription
                   : session.subscription?.id,
               stripeSessionId: session.id,
-            });
-
-            // Best-effort transactional email. The inline success page is the
-            // guaranteed delivery path — never fail the webhook because email
-            // is down. sendLicenseEmail no-ops with a warning when
-            // RESEND_API_KEY is unset.
-            sendLicenseEmail({ to: email, licenseKey: key, tier }).catch((err) => {
-              // eslint-disable-next-line no-console
-              console.error("email: unexpected error sending license email:", err);
             });
 
             // eslint-disable-next-line no-console
@@ -364,7 +354,6 @@ function successHtml(sessionIdRaw: string): string {
     <p style="margin-top: 1.5rem;"><strong>Install it</strong> — on any machine with the Closure CLI:</p>
     <pre class="install" id="installCmd">closure license &lt;paste key&gt;</pre>
     <p style="margin-top: 1rem;">
-      We also emailed the key to you if we have a working email address on file.
       The key is the only thing you need to activate Closure, so treat it like a password.
     </p>
   </div>
