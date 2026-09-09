@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
 import Stripe from "stripe";
 import { issueLicense, verifyLicenseSignature, type LicenseTier } from "./license.js";
+import { sendLicenseEmail } from "./email.js";
 import * as store from "./store.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -84,7 +85,7 @@ export function createApp(): Express {
         success_url:
           (req.body?.success_url as string | undefined) ||
           `${base}/success?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: (req.body?.cancel_url as string | undefined) || `${base}/cancel`,
+        cancel_url: (req.body?.cancel_url as string | undefined) || `${base}/#pricing`,
         customer_email: email,
         // Metadata so the webhook can recover the tier even if Stripe changes
         // how modes map. session.mode also tells us, but this is explicit.
@@ -154,14 +155,20 @@ export function createApp(): Express {
                 typeof session.subscription === "string"
                   ? session.subscription
                   : session.subscription?.id,
+              stripeSessionId: session.id,
             });
 
-            // TODO: send the license key to `email` (e.g. via a transactional
-            // email provider — Postmark/SES/Resend). Not implemented here:
-            // this server has no email credentials configured, and we do not
-            // want to pretend delivery happened when it hasn't.
+            // Best-effort transactional email. The inline success page is the
+            // guaranteed delivery path — never fail the webhook because email
+            // is down. sendLicenseEmail no-ops with a warning when
+            // RESEND_API_KEY is unset.
+            sendLicenseEmail({ to: email, licenseKey: key, tier }).catch((err) => {
+              // eslint-disable-next-line no-console
+              console.error("email: unexpected error sending license email:", err);
+            });
+
             // eslint-disable-next-line no-console
-            console.log(`issued ${tier} license ${key} for ${email} (email delivery is a TODO)`);
+            console.log(`issued ${tier} license ${key} for ${email}`);
           } catch (err) {
             // eslint-disable-next-line no-console
             console.error("failed to issue/persist license after checkout:", err);
@@ -190,6 +197,18 @@ export function createApp(): Express {
     res.json(await checkLicense(req.params.key));
   });
 
+  // Post-checkout lookup: the /success page polls this with the Stripe
+  // session_id from the URL query. Returns { key, tier } once the webhook
+  // has fired and persisted the record; 404 while we're still waiting on it.
+  app.get("/api/license/by-session/:id", async (req: Request, res: Response) => {
+    const record = await store.bySessionId(req.params.id);
+    if (!record) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ key: record.key, tier: record.tier });
+  });
+
   async function checkLicense(
     key: string,
   ): Promise<{ valid: boolean; tier?: string; email?: string }> {
@@ -208,6 +227,13 @@ export function createApp(): Express {
     }
     return { valid: true, tier: result.payload.tier, email: result.payload.email };
   }
+
+  // Post-checkout landing page — this MUST be declared before the static
+  // marketing fallback so `/success` isn't shadowed by index.html.
+  app.get("/success", (req: Request, res: Response) => {
+    const sessionId = typeof req.query.session_id === "string" ? req.query.session_id : "";
+    res.type("html").send(successHtml(sessionId));
+  });
 
   // --- Marketing site / static assets ---------------------------------------
   if (existsSync(WEB_DIR)) {
@@ -250,4 +276,191 @@ function placeholderHtml(): string {
   <p>API health check: <a href="/api/health">/api/health</a></p>
 </body>
 </html>`;
+}
+
+// Post-checkout page. The Stripe Checkout success_url redirects the buyer here
+// with ?session_id=cs_… and the page polls /api/license/by-session/:id until
+// the webhook lands (or times out). The key is displayed inline so email
+// delivery is a bonus, not a blocker — the buyer never has to leave this page
+// to start using Closure.
+function successHtml(sessionIdRaw: string): string {
+  const sessionId = escapeHtmlAttr(sessionIdRaw);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your Closure license — thanks</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-width: 42rem;
+      margin: 3rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.55;
+    }
+    h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+    .sub { opacity: .7; margin-top: 0; }
+    .card {
+      border: 1px solid rgba(128,128,128,.35);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      margin: 1.5rem 0;
+      background: rgba(128,128,128,.05);
+    }
+    .key {
+      font-size: 1rem;
+      word-break: break-all;
+      user-select: all;
+      background: rgba(0,0,0,.06);
+      padding: .75rem;
+      border-radius: 6px;
+      margin: .5rem 0;
+    }
+    button {
+      font: inherit;
+      padding: .4rem .8rem;
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .5; cursor: default; }
+    .install {
+      background: #111;
+      color: #eee;
+      padding: .75rem 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    .warn {
+      color: #a05;
+    }
+    .status {
+      opacity: .7;
+      font-size: .9rem;
+      min-height: 1.4em;
+    }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <h1>Thanks — you're in.</h1>
+  <p class="sub">This is your Closure license. Save it somewhere.</p>
+
+  <div class="card" id="pending">
+    <p class="status" id="status">issuing your license…</p>
+  </div>
+
+  <div class="card" id="ready" hidden>
+    <p><strong>License key</strong> <span id="tierBadge" style="opacity:.7"></span></p>
+    <div class="key" id="key"></div>
+    <p style="margin-top: .25rem;">
+      <button id="copy">Copy key</button>
+      <span class="status" id="copyStatus"></span>
+    </p>
+    <p style="margin-top: 1.5rem;"><strong>Install it</strong> — on any machine with the Closure CLI:</p>
+    <pre class="install" id="installCmd">closure license &lt;paste key&gt;</pre>
+    <p style="margin-top: 1rem;">
+      We also emailed the key to you if we have a working email address on file.
+      The key is the only thing you need to activate Closure, so treat it like a password.
+    </p>
+  </div>
+
+  <div class="card" id="missing" hidden>
+    <p class="warn">We couldn't confirm your license yet.</p>
+    <p>Stripe told us your payment succeeded, but our system hasn't received the confirmation event yet.
+    Refresh in a minute — if it still doesn't show up, email
+    <a href="mailto:hello@closure.sh?subject=Missing%20license%20key">hello@closure.sh</a> with your
+    Stripe session id: <code>${sessionId}</code>.</p>
+  </div>
+
+  <p style="margin-top: 2rem; opacity: .7;">
+    <a href="/">← back to Closure</a>
+  </p>
+
+<script>
+(function(){
+  var sessionId = ${JSON.stringify(sessionIdRaw)};
+  var pending = document.getElementById("pending");
+  var ready = document.getElementById("ready");
+  var missing = document.getElementById("missing");
+  var statusEl = document.getElementById("status");
+  var keyEl = document.getElementById("key");
+  var tierBadge = document.getElementById("tierBadge");
+  var installEl = document.getElementById("installCmd");
+  var copyBtn = document.getElementById("copy");
+  var copyStatus = document.getElementById("copyStatus");
+
+  if (!sessionId) {
+    pending.hidden = true;
+    missing.hidden = false;
+    return;
+  }
+
+  var attempts = 0;
+  var MAX_ATTEMPTS = 15; // ~15s at 1s intervals
+  function poll() {
+    attempts++;
+    fetch("/api/license/by-session/" + encodeURIComponent(sessionId))
+      .then(function(res){
+        if (res.status === 404) {
+          if (attempts >= MAX_ATTEMPTS) {
+            pending.hidden = true;
+            missing.hidden = false;
+            return;
+          }
+          statusEl.textContent = "issuing your license… (" + attempts + "/" + MAX_ATTEMPTS + ")";
+          setTimeout(poll, 1000);
+          return;
+        }
+        if (!res.ok) throw new Error("bad status " + res.status);
+        return res.json().then(function(body){
+          pending.hidden = true;
+          ready.hidden = false;
+          keyEl.textContent = body.key;
+          installEl.textContent = "closure license " + body.key;
+          if (body.tier) tierBadge.textContent = "— " + body.tier;
+        });
+      })
+      .catch(function(){
+        if (attempts >= MAX_ATTEMPTS) {
+          pending.hidden = true;
+          missing.hidden = false;
+          return;
+        }
+        setTimeout(poll, 1500);
+      });
+  }
+  poll();
+
+  copyBtn.addEventListener("click", function(){
+    var key = keyEl.textContent;
+    if (!key) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(key).then(function(){
+        copyStatus.textContent = "copied";
+        setTimeout(function(){ copyStatus.textContent = ""; }, 2000);
+      }).catch(function(){
+        copyStatus.textContent = "copy failed — select the key manually";
+      });
+    } else {
+      copyStatus.textContent = "clipboard unavailable — select the key manually";
+    }
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
+function escapeHtmlAttr(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }

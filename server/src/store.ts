@@ -21,6 +21,12 @@ export interface LicenseRecord {
   issuedAt: number; // unix seconds
   stripeCustomerId?: string;
   stripeSubscriptionId?: string;
+  /**
+   * The Stripe Checkout Session that produced this license. Needed so the
+   * post-checkout success page can look up the key by `?session_id=` from
+   * the browser without asking the buyer for anything.
+   */
+  stripeSessionId?: string;
 }
 
 interface DbShape {
@@ -74,4 +80,10 @@ export async function put(record: LicenseRecord): Promise<void> {
 export async function byEmail(email: string): Promise<LicenseRecord[]> {
   const db = await readDb();
   return db.licenses.filter((l) => l.email === email);
+}
+
+/** Fetch the license record produced by a specific Stripe Checkout Session. */
+export async function bySessionId(sessionId: string): Promise<LicenseRecord | undefined> {
+  const db = await readDb();
+  return db.licenses.find((l) => l.stripeSessionId === sessionId);
 }

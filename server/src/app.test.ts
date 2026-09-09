@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import request from "supertest";
 
 // Mock the stripe module before importing the app so app.ts's `new Stripe(...)`
@@ -135,5 +138,64 @@ describe("GET /api/health", () => {
     const res = await request(app).get("/api/health");
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true });
+  });
+});
+
+// The success page + by-session lookup exercise the real store, so give each
+// test an isolated LICENSE_DB path so we don't stomp on ./data/licenses.json.
+describe("post-checkout delivery", () => {
+  let tmpDir: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "closure-server-test-"));
+    dbPath = join(tmpDir, "licenses.json");
+    process.env.LICENSE_DB = dbPath;
+    process.env.LICENSE_SIGNING_SECRET = "test-signing-secret";
+  });
+
+  afterEach(() => {
+    delete process.env.LICENSE_DB;
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("GET /success renders HTML with the session id embedded", async () => {
+    const app = createApp();
+    const res = await request(app).get("/success?session_id=cs_test_abc123");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/html/);
+    expect(res.text).toContain("cs_test_abc123");
+    expect(res.text).toContain("issuing your license");
+    expect(res.text).toContain("/api/license/by-session/");
+  });
+
+  it("GET /success without a session_id still renders (client shows the missing state)", async () => {
+    const app = createApp();
+    const res = await request(app).get("/success");
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Thanks");
+  });
+
+  it("GET /api/license/by-session/:id → 404 when no record exists yet", async () => {
+    const app = createApp();
+    const res = await request(app).get("/api/license/by-session/cs_test_nope");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "not_found" });
+  });
+
+  it("GET /api/license/by-session/:id → 200 { key, tier } once the record is persisted", async () => {
+    const store = await import("./store.js");
+    await store.put({
+      key: "CLO-test-key",
+      email: "buyer@example.com",
+      tier: "lifetime",
+      issuedAt: 1234567890,
+      stripeSessionId: "cs_test_persisted",
+    });
+
+    const app = createApp();
+    const res = await request(app).get("/api/license/by-session/cs_test_persisted");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ key: "CLO-test-key", tier: "lifetime" });
   });
 });
