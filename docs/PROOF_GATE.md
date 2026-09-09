@@ -26,7 +26,7 @@ promoted to canon?).
 
 | date | captured today | running total | re-explains | note / why (if any) |
 |------|:--------------:|:-------------:|:-----------:|---------------------|
-| | | | | |
+| 2026-09-09 | 1 | 1 | 0 | Day 0: install.sh green, CLI on PATH, first live capture `f87d0c6ab5df8b90` (Opus 4.7 launch page). Railway deploy live at closure-server-production.up.railway.app; Stripe test webhook 200. |
 | | | | | |
 | | | | | |
 | | | | | |
