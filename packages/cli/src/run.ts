@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import type { ParseArgsConfig } from 'node:util';
 import { Store } from '@closure/core';
-import type { Tier } from '@closure/core';
+import type { CaptureInput, Tier } from '@closure/core';
 import { normalize } from '@closure/normalize';
 import type { RawInput } from '@closure/normalize';
 import {
@@ -30,7 +30,10 @@ import {
   bumpTrialState,
   checkCaptureAllowed,
   installLicenseKey,
+  installAccessToken,
+  loadAccessToken,
   verifyLicense,
+  DEFAULT_SERVER_URL,
 } from './license.js';
 import {
   findRecordingsDir,
@@ -74,6 +77,11 @@ interface Ctx {
 const USAGE = `closure — one-click context, any source, any model.
 
 Usage: closure <command> [options]
+
+Mode: $CLOSURE_MODE=hosted (default) makes every command an HTTP client of
+$CLOSURE_SERVER_URL (default ${DEFAULT_SERVER_URL}), authenticated with the
+token from \`closure login\`. $CLOSURE_MODE=local keeps the pre-hosted
+behavior — writes to ~/.closure/store — as the git-export escape hatch.
 
 Commands:
   capture [url]           Capture a source or output into the inbox.
@@ -119,6 +127,10 @@ Commands:
       --json              Emit JSON.
   license <key>           Install a license key (writes ~/.closure/license).
   license status          Show the current license state / trial remaining.
+  login <token>           Install a hosted-store access token (writes ~/.closure/access-token).
+  backfill                One-time migration: POST every local record to the hosted store.
+      --dry-run           Print what would be sent; don't POST.
+      --json              Emit JSON.
   help                    Show this help.
 `;
 
@@ -194,6 +206,10 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
         return await cmdImessageImport(rest, ctx);
       case 'license':
         return await cmdLicense(rest, ctx);
+      case 'login':
+        return cmdLogin(rest, ctx);
+      case 'backfill':
+        return await cmdBackfill(rest, ctx);
       default:
         err(`Unknown command: ${command}`);
         err(USAGE.trimEnd());
@@ -221,6 +237,130 @@ function osName(): string {
     default:
       return platform();
   }
+}
+
+// --- hosted mode ------------------------------------------------------------
+//
+// SPEC.md: "The store is hosted, not local." $CLOSURE_MODE=local keeps the
+// pre-hosted behavior (the local markdown store) as the git-export escape
+// hatch; hosted (the default) makes the CLI an HTTP client of the server's
+// /api/* endpoints.
+
+function hostedMode(env: NodeJS.ProcessEnv): boolean {
+  return env.CLOSURE_MODE !== 'local';
+}
+
+function hostedServerUrl(env: NodeJS.ProcessEnv): string {
+  return (env.CLOSURE_SERVER_URL || DEFAULT_SERVER_URL).replace(/\/+$/, '');
+}
+
+interface HostedResponse {
+  ok: boolean;
+  status: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+}
+
+async function hostedFetch(ctx: Ctx, method: string, path: string, body?: unknown): Promise<HostedResponse> {
+  const fetchImpl = ctx.fetchImpl ?? (globalThis.fetch as typeof fetch);
+  const token = loadAccessToken(ctx.env);
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetchImpl(`${hostedServerUrl(ctx.env)}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let json: any = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  return { ok: res.ok, status: res.status, json };
+}
+
+/** Build the flat hosted /api/capture body from a normalized CaptureInput.
+ *  The hosted schema (server/src/records.ts) has no dedicated url/author/date
+ *  columns, so those ride along inside provenance rather than getting
+ *  silently dropped — see POST /api/capture in docs/SPEC.md's shim table. */
+function hostedCaptureBody(input: CaptureInput): {
+  kind: string;
+  medium?: string;
+  title?: string;
+  body: string;
+  why?: string;
+  provenance: Record<string, unknown>;
+} {
+  const capturedAt = input.created ?? input.provenance?.capturedAt ?? new Date().toISOString();
+  const provenance: Record<string, unknown> = { ...input.provenance, capturedAt };
+  if (input.source?.url) provenance.sourceUrl = input.source.url;
+  if (input.source?.author) provenance.sourceAuthor = input.source.author;
+  if (input.source?.date) provenance.sourceDate = input.source.date;
+  return {
+    kind: input.kind ?? 'source',
+    medium: input.source?.medium,
+    title: input.source?.title,
+    body: input.body,
+    why: input.why?.trim() || undefined,
+    provenance,
+  };
+}
+
+interface HostedSummary {
+  hash: string;
+  tier: Tier;
+  kind: string;
+  medium: string | null;
+  title: string | null;
+  why: string | null;
+  created_at: number;
+  promoted_at: number | null;
+  snippet?: string;
+}
+
+/** One line of `recent`/`search` output in hosted mode. */
+function hostedListLine(r: HostedSummary): string {
+  const when = new Date(r.created_at).toISOString();
+  const bits = [`[${r.tier}]`, r.kind];
+  if (r.medium) bits.push(r.medium);
+  const title = r.title?.trim() || '(untitled)';
+  const why = r.why ? `  why: ${r.why}` : '';
+  return `${when}  ${bits.join(' ')}  ${title}  ${r.hash}${why}`;
+}
+
+/** Capture one CaptureInput through whichever backend is active. Used by
+ *  cmdCapture and by the superwhisper/imessage importers so both modes share
+ *  one dedupe/error path. */
+async function performCapture(
+  ctx: Ctx,
+  store: Store | null,
+  input: CaptureInput,
+): Promise<{ id: string; deduped: boolean; whyUpdated: boolean; tier: string; kind: string }> {
+  if (hostedMode(ctx.env)) {
+    const body = hostedCaptureBody(input);
+    const resp = await hostedFetch(ctx, 'POST', '/api/capture', body);
+    if (!resp.ok) {
+      throw new Error(`hosted capture failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+    }
+    return {
+      id: resp.json.hash as string,
+      deduped: resp.json.created === false,
+      whyUpdated: false,
+      tier: resp.json.tier as string,
+      kind: body.kind,
+    };
+  }
+  if (!store) throw new Error('local store not available');
+  const result = store.capture(input);
+  return {
+    id: result.record.id,
+    deduped: result.deduped,
+    whyUpdated: result.whyUpdated,
+    tier: result.record.tier,
+    kind: result.record.kind,
+  };
 }
 
 async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
@@ -289,8 +429,8 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
   };
 
   const { input, warnings } = await normalize(raw);
-  const store = openStore(ctx);
-  const result = store.capture(input);
+  const store = hostedMode(ctx.env) ? null : openStore(ctx);
+  const result = await performCapture(ctx, store, input);
 
   // Spend a trial slot only on the trial path, and only after the capture
   // actually landed. A licensed user never touches the trial counter.
@@ -304,11 +444,11 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
   if (values.json) {
     ctx.out(
       JSON.stringify({
-        id: result.record.id,
+        id: result.id,
         deduped: result.deduped,
         whyUpdated: result.whyUpdated,
-        tier: result.record.tier,
-        kind: result.record.kind,
+        tier: result.tier,
+        kind: result.kind,
         warnings,
         license: gate.reason === 'license' ? { tier: gate.tier } : undefined,
         trial: trialRemaining !== undefined ? { remaining: trialRemaining } : undefined,
@@ -317,7 +457,7 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
     return 0;
   }
 
-  ctx.out(formatCaptured(result.record.id, result.deduped, result.whyUpdated, result.record.tier, warnings));
+  ctx.out(formatCaptured(result.id, result.deduped, result.whyUpdated, result.tier, warnings));
   if (trialRemaining !== undefined) {
     if (trialRemaining === 0) {
       ctx.err(`(trial exhausted — buy a license at ${buyUrl(ctx.env)})`);
@@ -372,12 +512,25 @@ async function cmdLicense(args: string[], ctx: Ctx): Promise<number> {
   return 1;
 }
 
-function cmdMove(args: string[], ctx: Ctx, dir: 'promote' | 'demote'): number {
+async function cmdMove(args: string[], ctx: Ctx, dir: 'promote' | 'demote'): Promise<number> {
   const { positionals } = parse(args, {});
   const id = positionals[0];
   if (!id) {
     ctx.err(`usage: closure ${dir} <id>`);
     return 2;
+  }
+  if (hostedMode(ctx.env)) {
+    const resp = await hostedFetch(ctx, 'POST', `/api/${dir}/${encodeURIComponent(id)}`);
+    if (resp.status === 404) {
+      ctx.err(`no record ${id}`);
+      return 1;
+    }
+    if (!resp.ok) {
+      ctx.err(`hosted ${dir} failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+      return 1;
+    }
+    ctx.out(`${resp.json.hash} -> ${resp.json.tier}`);
+    return 0;
   }
   const store = openStore(ctx);
   const record = dir === 'promote' ? store.promote(id) : store.demote(id);
@@ -385,7 +538,7 @@ function cmdMove(args: string[], ctx: Ctx, dir: 'promote' | 'demote'): number {
   return 0;
 }
 
-function cmdSearch(args: string[], ctx: Ctx): number {
+async function cmdSearch(args: string[], ctx: Ctx): Promise<number> {
   const { values, positionals } = parse(args, {
     tier: { type: 'string' },
     limit: { type: 'string' },
@@ -398,6 +551,39 @@ function cmdSearch(args: string[], ctx: Ctx): number {
   }
   const tier = toTier(values.tier as string | undefined);
   const limit = values.limit ? Number.parseInt(values.limit as string, 10) : 10;
+
+  if (hostedMode(ctx.env)) {
+    const qs = new URLSearchParams({ q: query, tier, limit: String(limit) });
+    const resp = await hostedFetch(ctx, 'GET', `/api/search?${qs.toString()}`);
+    if (!resp.ok) {
+      ctx.err(`hosted search failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+      return 1;
+    }
+    const hits: HostedSummary[] = resp.json ?? [];
+    if (values.json) {
+      ctx.out(
+        JSON.stringify(
+          hits.map((h) => ({
+            id: h.hash,
+            tier: h.tier,
+            kind: h.kind,
+            title: h.title,
+            source: h.medium ?? null,
+            why: h.why,
+            snippet: h.snippet ?? '',
+          })),
+        ),
+      );
+      return 0;
+    }
+    if (hits.length === 0) {
+      ctx.out(`no matches for "${query}" in ${tier}`);
+      return 0;
+    }
+    ctx.out(hits.map(hostedListLine).join('\n'));
+    return 0;
+  }
+
   const store = openStore(ctx);
   const hits = store.search(query, { tier, limit });
 
@@ -427,13 +613,46 @@ function cmdSearch(args: string[], ctx: Ctx): number {
   return 0;
 }
 
-function cmdRecent(args: string[], ctx: Ctx): number {
+async function cmdRecent(args: string[], ctx: Ctx): Promise<number> {
   const { values, positionals } = parse(args, {
     tier: { type: 'string' },
     json: { type: 'boolean' },
   });
   const n = positionals[0] ? Number.parseInt(positionals[0], 10) || 10 : 10;
   const tier = toTier(values.tier as string | undefined);
+
+  if (hostedMode(ctx.env)) {
+    const qs = new URLSearchParams({ tier, limit: String(n) });
+    const resp = await hostedFetch(ctx, 'GET', `/api/recent?${qs.toString()}`);
+    if (!resp.ok) {
+      ctx.err(`hosted recent failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+      return 1;
+    }
+    const items: HostedSummary[] = resp.json ?? [];
+    if (values.json) {
+      ctx.out(
+        JSON.stringify(
+          items.map((r) => ({
+            id: r.hash,
+            tier: r.tier,
+            kind: r.kind,
+            title: r.title,
+            source: r.medium ?? null,
+            why: r.why,
+            captured_at: new Date(r.created_at).toISOString(),
+          })),
+        ),
+      );
+      return 0;
+    }
+    if (items.length === 0) {
+      ctx.out(`nothing in ${tier} yet`);
+      return 0;
+    }
+    ctx.out(items.map(hostedListLine).join('\n'));
+    return 0;
+  }
+
   const store = openStore(ctx);
   const records = store.recent(n, { tier });
 
@@ -476,13 +695,41 @@ function cmdList(args: string[], ctx: Ctx): number {
   return 0;
 }
 
-function cmdGet(args: string[], ctx: Ctx): number {
+async function cmdGet(args: string[], ctx: Ctx): Promise<number> {
   const { values, positionals } = parse(args, { json: { type: 'boolean' } });
   const id = positionals[0];
   if (!id) {
     ctx.err('usage: closure get <id>');
     return 2;
   }
+
+  if (hostedMode(ctx.env)) {
+    const resp = await hostedFetch(ctx, 'GET', `/api/records/${encodeURIComponent(id)}`);
+    if (resp.status === 404) {
+      ctx.err(`no record ${id}`);
+      return 1;
+    }
+    if (!resp.ok) {
+      ctx.err(`hosted get failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+      return 1;
+    }
+    if (values.json) {
+      ctx.out(JSON.stringify(resp.json));
+      return 0;
+    }
+    const r = resp.json;
+    const lines = [
+      `${r.hash}  [${r.tier}] ${r.kind}${r.medium ? ` · ${r.medium}` : ''}`,
+      r.title ? `title: ${r.title}` : undefined,
+      r.why ? `why: ${r.why}` : undefined,
+      `provenance: ${JSON.stringify(r.provenance)}`,
+      '',
+      r.body,
+    ].filter((l): l is string => l !== undefined);
+    ctx.out(lines.join('\n'));
+    return 0;
+  }
+
   const store = openStore(ctx);
   const record = store.get(id);
   if (!record) {
@@ -577,7 +824,8 @@ async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> 
   const limit = values.limit ? Number.parseInt(values.limit as string, 10) : undefined;
   const dryRun = Boolean(values['dry-run']);
   const asJson = Boolean(values.json);
-  const store = dryRun ? null : openStore(ctx);
+  const hosted = hostedMode(ctx.env);
+  const store = dryRun || hosted ? null : openStore(ctx);
 
   const ingested: Array<{
     id?: string;
@@ -602,7 +850,7 @@ async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> 
     }
     count += 1;
     const title = (input.source?.title ?? '').slice(0, 80);
-    if (dryRun || !store) {
+    if (dryRun) {
       ingested.push({
         folderName: rec.folderName,
         deduped: false,
@@ -611,13 +859,13 @@ async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> 
       });
       continue;
     }
-    const result = store.capture(input);
+    const result = await performCapture(ctx, store, input);
     ingested.push({
-      id: result.record.id,
+      id: result.id,
       folderName: rec.folderName,
       deduped: result.deduped,
       title,
-      session: result.record.provenance.session,
+      session: input.provenance?.session,
     });
   }
 
@@ -662,21 +910,20 @@ async function cmdSuperwhisperImport(args: string[], ctx: Ctx): Promise<number> 
     ctx.err('--watch is ignored with --dry-run');
     return 0;
   }
-  if (!store) return 1;
+  if (!hosted && !store) return 1;
 
   ctx.err(`superwhisper-import watching ${dir}  (Ctrl-C to stop)`);
   const watcher = watchRecordings(dir, (rec: DiscoveredRecording) => {
     const input = metaToCaptureInput(rec, ctx.env);
     if (!input) return;
-    try {
-      const result = store.capture(input);
-      const title = (input.source?.title ?? '').slice(0, 80);
-      ctx.out(
-        `${result.deduped ? 'dup   ' : 'ingest'}  ${rec.folderName}  ${title || '(no title)'}`,
-      );
-    } catch (e) {
-      ctx.err(`error capturing ${rec.folderName}: ${(e as Error).message}`);
-    }
+    void performCapture(ctx, store, input)
+      .then((result) => {
+        const title = (input.source?.title ?? '').slice(0, 80);
+        ctx.out(`${result.deduped ? 'dup   ' : 'ingest'}  ${rec.folderName}  ${title || '(no title)'}`);
+      })
+      .catch((e: Error) => {
+        ctx.err(`error capturing ${rec.folderName}: ${e.message}`);
+      });
   });
 
   // Stay alive until SIGINT/SIGTERM.
@@ -754,7 +1001,12 @@ async function cmdImessageImport(args: string[], ctx: Ctx): Promise<number> {
         return latest ? Date.parse(latest) : undefined;
       })();
 
-  const store = dryRun ? null : openStore(ctx);
+  // NOTE: the `--since` cursor above is always read from the local store even
+  // in hosted mode — hosted mode keeps no local mirror to scan. Without an
+  // explicit --since, a hosted-mode rerun re-scans from the beginning each
+  // time; the hosted /api/capture dedupe (same content hash) makes that safe,
+  // just not as cheap as the local-mode cursor.
+  const store = dryRun || hostedMode(ctx.env) ? null : openStore(ctx);
 
   const ingested: Array<{ guid: string; deduped: boolean; title: string; session?: string }> = [];
   const skipped: Array<{ guid: string; reason: string }> = [];
@@ -768,16 +1020,16 @@ async function cmdImessageImport(args: string[], ctx: Ctx): Promise<number> {
       continue;
     }
     const title = (input.source?.title ?? '').slice(0, 80);
-    if (dryRun || !store) {
+    if (dryRun) {
       ingested.push({ guid: row.guid, deduped: false, title, session: input.provenance?.session });
       continue;
     }
-    const result = store.capture(input);
+    const result = await performCapture(ctx, store, input);
     ingested.push({
       guid: row.guid,
       deduped: result.deduped,
       title,
-      session: result.record.provenance.session,
+      session: input.provenance?.session,
     });
   }
   db.close();
@@ -825,4 +1077,82 @@ async function cmdImessageImport(args: string[], ctx: Ctx): Promise<number> {
   }
 
   return 0;
+}
+
+function cmdLogin(args: string[], ctx: Ctx): number {
+  const token = args[0];
+  if (!token) {
+    ctx.err('usage: closure login <access-token>');
+    return 2;
+  }
+  const file = installAccessToken(ctx.env, token);
+  ctx.out(`Access token installed. (${file})`);
+  return 0;
+}
+
+/**
+ * One-time (but idempotent — safe to rerun) migration: read every markdown
+ * record under ~/.closure/store/{inbox,canon} and POST it to the hosted
+ * store's /api/capture, promoting anything that was in canon locally. The
+ * hosted /api/capture dedupe (same content hash) makes reruns a no-op.
+ */
+async function cmdBackfill(args: string[], ctx: Ctx): Promise<number> {
+  const { values } = parse(args, { 'dry-run': { type: 'boolean' }, json: { type: 'boolean' } });
+  const dryRun = Boolean(values['dry-run']);
+  const root = resolveStoreRoot(ctx.env);
+  const readStore = new Store(root, { readOnly: true });
+  const items = readStore.list({ tier: 'all' });
+
+  let captured = 0;
+  let deduped = 0;
+  let promoted = 0;
+  let errors = 0;
+  const details: Array<{ id: string; tier: string; hash?: string; deduped?: boolean; promoted?: boolean; error?: string }> = [];
+
+  for (const record of items) {
+    if (dryRun) {
+      details.push({ id: record.id, tier: record.tier });
+      continue;
+    }
+    try {
+      const body = hostedCaptureBody(record);
+      const resp = await hostedFetch(ctx, 'POST', '/api/capture', body);
+      if (!resp.ok) {
+        throw new Error(`capture failed (${resp.status}): ${resp.json?.error ?? 'unknown error'}`);
+      }
+      const hash = resp.json.hash as string;
+      if (resp.json.created) captured += 1;
+      else deduped += 1;
+
+      let didPromote = false;
+      if (record.tier === 'canon' && resp.json.tier !== 'canon') {
+        const promoteResp = await hostedFetch(ctx, 'POST', `/api/promote/${encodeURIComponent(hash)}`);
+        if (!promoteResp.ok) {
+          throw new Error(`promote failed (${promoteResp.status}): ${promoteResp.json?.error ?? 'unknown error'}`);
+        }
+        didPromote = true;
+        promoted += 1;
+      }
+      details.push({ id: record.id, tier: record.tier, hash, deduped: !resp.json.created, promoted: didPromote });
+    } catch (e) {
+      errors += 1;
+      details.push({ id: record.id, tier: record.tier, error: (e as Error).message });
+    }
+  }
+
+  if (values.json) {
+    ctx.out(JSON.stringify({ dryRun, total: items.length, captured, deduped, promoted, errors, details }));
+    return errors > 0 ? 1 : 0;
+  }
+  if (dryRun) {
+    ctx.out(`[dry-run] backfill would read ${items.length} local record(s) from ${root}`);
+    return 0;
+  }
+  ctx.out(
+    `backfill: ${items.length} read, ${captured} captured, ${deduped} already on server, ${promoted} promoted, ${errors} errors  (from ${root})`,
+  );
+  if (errors > 0) {
+    for (const d of details) if (d.error) ctx.err(`  ${d.id}: ${d.error}`);
+  }
+  return errors > 0 ? 1 : 0;
 }

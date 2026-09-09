@@ -29,8 +29,10 @@ function mkIo(): { io: Io; out: string[]; err: string[] } {
   const io: Io = {
     // CLOSURE_HOME points at a temp dir so license/trial state never touches
     // the real ~/.closure. These tests don't exercise the license gate; the
-    // built-in 20-capture trial covers everything they do.
-    env: { CLOSURE_STORE: root, CLOSURE_HOME: home },
+    // built-in 20-capture trial covers everything they do. CLOSURE_MODE=local
+    // keeps these on the pre-hosted local-FS store; see the "hosted mode"
+    // describe block below for the HTTP-client path.
+    env: { CLOSURE_STORE: root, CLOSURE_HOME: home, CLOSURE_MODE: 'local' },
     out: (s) => out.push(s),
     err: (e) => err.push(e),
     stdin: null,
@@ -94,6 +96,140 @@ describe('capture → search → promote → get', () => {
     const p = mkIo();
     await run(['path'], p.io);
     expect(p.out[0]).toBe(root);
+  });
+});
+
+describe('hosted mode', () => {
+  interface HostedDb {
+    rows: Map<string, { hash: string; tier: 'inbox' | 'canon'; kind: string; medium?: string; title?: string; body: string; why?: string; provenance: unknown; created_at: number; promoted_at: number | null }>;
+  }
+
+  function contentHash(kind: string, medium: string | undefined, title: string | undefined, body: string, why: string | undefined): string {
+    return `hash-${[kind, medium ?? '', title ?? '', body.trim(), why ?? ''].join('|')}`;
+  }
+
+  /** A minimal fetch double that emulates the /api/* contract in server/src/app.ts + records.ts. */
+  function fakeHostedServer(): { fetchImpl: typeof fetch; db: HostedDb; calls: string[] } {
+    const db: HostedDb = { rows: new Map() };
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : (input as URL).toString());
+      calls.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+      if (auth !== 'Bearer test-access-token') {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      }
+      if (init?.method === 'POST' && url.pathname === '/api/capture') {
+        const body = JSON.parse(String(init.body)) as { kind: string; medium?: string; title?: string; body: string; why?: string; provenance: unknown };
+        const hash = contentHash(body.kind, body.medium, body.title, body.body, body.why);
+        const existing = db.rows.get(hash);
+        if (existing) {
+          return new Response(JSON.stringify({ hash, tier: existing.tier, created: false }), { status: 200 });
+        }
+        db.rows.set(hash, { hash, tier: 'inbox', kind: body.kind, medium: body.medium, title: body.title, body: body.body, why: body.why, provenance: body.provenance, created_at: Date.now(), promoted_at: null });
+        return new Response(JSON.stringify({ hash, tier: 'inbox', created: true }), { status: 200 });
+      }
+      const promoteMatch = url.pathname.match(/^\/api\/(promote|demote)\/(.+)$/);
+      if (init?.method === 'POST' && promoteMatch) {
+        const [, dir, rawHash] = promoteMatch;
+        const hash = decodeURIComponent(rawHash!);
+        const row = db.rows.get(hash);
+        if (!row) return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+        row.tier = dir === 'promote' ? 'canon' : 'inbox';
+        row.promoted_at = dir === 'promote' ? Date.now() : null;
+        return new Response(JSON.stringify({ hash: row.hash, tier: row.tier, promoted_at: row.promoted_at }), { status: 200 });
+      }
+      if ((!init || init.method === undefined || init.method === 'GET') && url.pathname === '/api/recent') {
+        const tier = url.searchParams.get('tier') ?? 'canon';
+        const rows = [...db.rows.values()].filter((r) => tier === 'all' || r.tier === tier);
+        return new Response(JSON.stringify(rows), { status: 200 });
+      }
+      if (url.pathname === '/api/search') {
+        const q = url.searchParams.get('q') ?? '';
+        const tier = url.searchParams.get('tier') ?? 'all';
+        const rows = [...db.rows.values()].filter((r) => (tier === 'all' || r.tier === tier) && r.body.includes(q));
+        return new Response(JSON.stringify(rows.map((r) => ({ ...r, snippet: r.body.slice(0, 40) }))), { status: 200 });
+      }
+      const getMatch = url.pathname.match(/^\/api\/records\/(.+)$/);
+      if (getMatch) {
+        const row = db.rows.get(decodeURIComponent(getMatch[1]!));
+        if (!row) return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+        return new Response(JSON.stringify(row), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
+    };
+    return { fetchImpl, db, calls };
+  }
+
+  function mkHostedIo(fetchImpl: typeof fetch): { io: Io; out: string[]; err: string[] } {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io: Io = {
+      env: { CLOSURE_HOME: home, CLOSURE_ACCESS_TOKEN: 'test-access-token', CLOSURE_SERVER_URL: 'http://hosted.local' },
+      out: (s) => out.push(s),
+      err: (e) => err.push(e),
+      stdin: null,
+      fetchImpl,
+    };
+    return { io, out, err };
+  }
+
+  it('is the default mode (no CLOSURE_MODE set)', async () => {
+    const server = fakeHostedServer();
+    const cap = mkHostedIo(server.fetchImpl);
+    expect(await run(['capture', '--text', 'hello hosted', '--json'], cap.io)).toBe(0);
+    expect(server.calls[0]).toBe('POST /api/capture');
+    const captured = JSON.parse(cap.out[0]!);
+    expect(captured.deduped).toBe(false);
+    expect(captured.tier).toBe('inbox');
+  });
+
+  it('captures, dedupes, promotes, searches, and gets via HTTP', async () => {
+    const server = fakeHostedServer();
+
+    const a = mkHostedIo(server.fetchImpl);
+    await run(['capture', '--text', 'the fox jumps', '--why', 'because', '--json'], a.io);
+    const first = JSON.parse(a.out[0]!);
+    expect(first.deduped).toBe(false);
+    const hash = first.id;
+
+    const b = mkHostedIo(server.fetchImpl);
+    await run(['capture', '--text', 'the fox jumps', '--why', 'because', '--json'], b.io);
+    expect(JSON.parse(b.out[0]!).deduped).toBe(true);
+
+    const promote = mkHostedIo(server.fetchImpl);
+    await run(['promote', hash], promote.io);
+    expect(promote.out[0]).toBe(`${hash} -> canon`);
+
+    const search = mkHostedIo(server.fetchImpl);
+    await run(['search', 'fox', '--json'], search.io);
+    const hits = JSON.parse(search.out[0]!);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].id).toBe(hash);
+
+    const get = mkHostedIo(server.fetchImpl);
+    await run(['get', hash, '--json'], get.io);
+    const rec = JSON.parse(get.out[0]!);
+    expect(rec.body).toContain('fox');
+    expect(rec.tier).toBe('canon');
+  });
+
+  it('surfaces a 401 as a clean error, not a crash', async () => {
+    const fetchImpl: typeof fetch = async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    const io = mkHostedIo(fetchImpl);
+    io.io.env = { ...io.io.env, CLOSURE_ACCESS_TOKEN: 'wrong' };
+    const code = await run(['capture', '--text', 'nope', '--json'], io.io);
+    expect(code).toBe(1);
+    expect(io.err.join('\n')).toMatch(/hosted capture failed \(401\)/);
+  });
+
+  it('login writes the access token to ~/.closure/access-token', async () => {
+    const io = mkHostedIo(async () => new Response('{}'));
+    const code = await run(['login', 'my-new-token'], io.io);
+    expect(code).toBe(0);
+    const { readFileSync } = await import('node:fs');
+    const { join: pathJoin } = await import('node:path');
+    expect(readFileSync(pathJoin(home, 'access-token'), 'utf8').trim()).toBe('my-new-token');
   });
 });
 

@@ -179,7 +179,7 @@ function mkIo(): { io: Io; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = {
-    env: { CLOSURE_STORE: store, CLOSURE_HOME: home, HOME: home, IMESSAGE_DB: dbPath },
+    env: { CLOSURE_STORE: store, CLOSURE_HOME: home, HOME: home, IMESSAGE_DB: dbPath, CLOSURE_MODE: 'local' },
     out: (s) => out.push(s),
     err: (e) => err.push(e),
     stdin: null,

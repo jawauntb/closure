@@ -57,6 +57,7 @@ function mkIo(): { io: Io; out: string[]; err: string[] } {
       CLOSURE_HOME: home,
       HOME: home,
       SUPERWHISPER_DIR: recordings,
+      CLOSURE_MODE: 'local',
     },
     out: (s) => out.push(s),
     err: (e) => err.push(e),

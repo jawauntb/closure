@@ -6,10 +6,13 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import express, { type Express, type Request, type Response } from "express";
+import { timingSafeEqual } from "node:crypto";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import Stripe from "stripe";
 import { issueLicense, verifyLicenseSignature, type LicenseTier } from "./license.js";
 import * as store from "./store.js";
+import * as records from "./records.js";
+import type { Tier } from "./records.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -218,6 +221,81 @@ export function createApp(): Express {
     return { valid: true, tier: result.payload.tier, email: result.payload.email };
   }
 
+  // --- Hosted store (SPEC.md §"What we are building") -----------------------
+  // "The store is hosted, not local." One user, bearer-token auth on every
+  // route below. Missing/wrong token -> 401. Billing/marketing/license routes
+  // above and below this block stay open on purpose.
+  app.post("/api/capture", requireAuth, (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const kind = typeof body.kind === "string" && body.kind ? body.kind : undefined;
+    const captureBody = typeof body.body === "string" && body.body ? body.body : undefined;
+    if (!kind || !captureBody) {
+      res.status(400).json({ error: "body must include string 'kind' and 'body'" });
+      return;
+    }
+    const medium = typeof body.medium === "string" ? body.medium : undefined;
+    const title = typeof body.title === "string" ? body.title : undefined;
+    const why = typeof body.why === "string" ? body.why : undefined;
+    const provenance = body.provenance && typeof body.provenance === "object" ? body.provenance : {};
+    const hash = records.contentHash({ kind, medium, title, body: captureBody, why });
+    const { tier, created } = records.insertRecord({
+      hash,
+      kind,
+      medium,
+      title,
+      body: captureBody,
+      why,
+      provenance,
+    });
+    res.json({ hash, tier, created });
+  });
+
+  app.post("/api/promote/:hash", requireAuth, (req: Request, res: Response) => {
+    const rec = records.promote(req.params.hash);
+    if (!rec) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ hash: rec.hash, tier: rec.tier, promoted_at: rec.promoted_at });
+  });
+
+  app.post("/api/demote/:hash", requireAuth, (req: Request, res: Response) => {
+    const rec = records.demote(req.params.hash);
+    if (!rec) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ hash: rec.hash, tier: rec.tier });
+  });
+
+  app.get("/api/recent", requireAuth, (req: Request, res: Response) => {
+    const tier = parseTierQuery(req.query.tier);
+    const limit = parseLimitQuery(req.query.limit);
+    res.json(records.recentByTier(tier, limit));
+  });
+
+  app.get("/api/search", requireAuth, (req: Request, res: Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    if (!q.trim()) {
+      res.json([]);
+      return;
+    }
+    // Search defaults to 'all' tiers (unlike /api/recent's 'canon' default) —
+    // a fresh capture that hasn't been promoted yet should still be findable.
+    const tier = parseTierQuery(req.query.tier, "all");
+    const limit = parseLimitQuery(req.query.limit);
+    res.json(records.search(q, tier, limit));
+  });
+
+  app.get("/api/records/:hash", requireAuth, (req: Request, res: Response) => {
+    const rec = records.getByHash(req.params.hash);
+    if (!rec) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(rec);
+  });
+
   // Post-checkout landing page — this MUST be declared before the static
   // marketing fallback so `/success` isn't shadowed by index.html.
   app.get("/success", (req: Request, res: Response) => {
@@ -243,6 +321,36 @@ export function createApp(): Express {
   }
 
   return app;
+}
+
+// Bearer-token auth for the hosted-store routes. One user, no sharing (per
+// SPEC.md: "Auth on the endpoint, one user, no sharing"). Constant-time
+// comparison so a timing side-channel can't leak the token byte-by-byte.
+function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const expected = process.env.CLOSURE_ACCESS_TOKEN;
+  const header = req.headers.authorization;
+  const provided = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
+  if (!expected || !provided || !safeTokenEqual(provided, expected)) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  next();
+}
+
+function safeTokenEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function parseTierQuery(raw: unknown, fallback: Tier | "all" = "canon"): Tier | "all" {
+  return raw === "canon" || raw === "inbox" || raw === "all" ? raw : fallback;
+}
+
+function parseLimitQuery(raw: unknown): number {
+  const n = typeof raw === "string" ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 25;
 }
 
 function tierFromSession(session: Stripe.Checkout.Session): LicenseTier {

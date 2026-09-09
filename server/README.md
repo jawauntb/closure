@@ -23,6 +23,21 @@ purpose.
 | `GET`  | `/api/license/:key` | Same, as a GET convenience. |
 | `GET`  | `/` + static | Serves `../web` (the landing page), with a placeholder if it's absent. |
 
+### Hosted store (SPEC.md: "the store is hosted, not local")
+
+Bearer-token auth (`Authorization: Bearer $CLOSURE_ACCESS_TOKEN`) on every route
+below — missing/wrong token is a `401 { error: "unauthorized" }`. One user, no
+sharing. Backed by `src/records.ts` (SQLite via `node:sqlite`, FTS5 search).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/capture` | `{ kind, medium?, title?, body, why?, provenance }` → `{ hash, tier, created }`. Same content from any device dedupes to one row (`created:false`). |
+| `POST` | `/api/promote/:hash` | Inbox → canon. |
+| `POST` | `/api/demote/:hash` | Canon → inbox. |
+| `GET`  | `/api/recent` | `?tier=canon\|inbox\|all&limit=25` (default tier `canon`). |
+| `GET`  | `/api/search` | `?q=<query>&tier=canon\|inbox\|all&limit=25` (default tier `all`), FTS5-ranked. |
+| `GET`  | `/api/records/:hash` | Full record, including `body` and parsed `provenance`. |
+
 ### License keys
 Keys are **signed**, so the CLI can verify one offline (no network) while the
 server also tracks issuance for revocation. Format: `CLO-<base32 payload>-<hmac>`,
@@ -39,7 +54,9 @@ use.
 
 Env vars (see `.env.example`): `PORT`, `BASE_URL`, `STRIPE_SECRET_KEY`,
 `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID`, `LICENSE_SIGNING_SECRET`,
-`LICENSE_DB`.
+`LICENSE_DB`, `CLOSURE_ACCESS_TOKEN` (hosted-store bearer token — generate with
+`openssl rand -hex 32`), `LICENSE_DB_DIR` (dir for `records.db`; defaults to
+`./data`, set to the same mounted volume as `LICENSE_DB`'s directory in prod).
 
 ### Local dev with Doppler
 ```bash
@@ -85,6 +102,12 @@ referenced at `../web`).
 > Railway's filesystem is ephemeral, so the file-based `LICENSE_DB` resets on
 > redeploy. For production, point `LICENSE_DB` at a mounted volume or swap
 > `src/store.ts` for Postgres — the store interface is intentionally small.
+> The hosted store's `records.db` (see above) needs the same volume — set
+> `LICENSE_DB_DIR` to its mount path.
+
+Node **>= 22.5** is required (`nixpacks.toml` pins `nodejs_22`, the Dockerfile
+uses `node:22-slim`) — the hosted store's `src/records.ts` uses the built-in
+`node:sqlite` module, which doesn't exist before then.
 
 ## Tests
 ```bash

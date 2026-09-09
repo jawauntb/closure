@@ -59,6 +59,10 @@ function mkIo(opts: {
       CLOSURE_STORE: store,
       CLOSURE_HOME: home,
       CLOSURE_SERVER_URL: 'http://fake.local',
+      // These tests exercise the license/trial gate, not the hosted-store
+      // HTTP client — keep captures on the local-FS store so the queued fake
+      // fetch above is only ever consumed by license verification calls.
+      CLOSURE_MODE: 'local',
       ...opts.env,
     },
     out: (s) => out.push(s),

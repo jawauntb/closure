@@ -70,6 +70,10 @@ function licenseKeyPath(env: NodeJS.ProcessEnv): string {
   return path.join(closureHome(env), 'license');
 }
 
+function accessTokenPath(env: NodeJS.ProcessEnv): string {
+  return path.join(closureHome(env), 'access-token');
+}
+
 function cachePath(env: NodeJS.ProcessEnv): string {
   return path.join(closureHome(env), 'license.cache');
 }
@@ -107,6 +111,31 @@ export function installLicenseKey(env: NodeJS.ProcessEnv, key: string): string {
   } catch {
     // best-effort
   }
+  return file;
+}
+
+// --- hosted-store access token ------------------------------------------------
+//
+// Separate from the license key: the license key gates the paid product
+// (capture allowance), the access token authenticates against the hosted
+// store's bearer-auth endpoints (SPEC.md: "Auth on the endpoint, one user,
+// no sharing"). Mirrors loadLicenseKey/installLicenseKey above.
+
+/** Resolve the hosted-store access token from env → file. Null if neither is set. */
+export function loadAccessToken(env: NodeJS.ProcessEnv): string | null {
+  const fromEnv = env.CLOSURE_ACCESS_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  const file = accessTokenPath(env);
+  if (!existsSync(file)) return null;
+  const contents = readFileSync(file, 'utf8').trim();
+  return contents || null;
+}
+
+/** Persist an access token to ~/.closure/access-token (0600 permissions where supported). */
+export function installAccessToken(env: NodeJS.ProcessEnv, token: string): string {
+  ensureHome(env);
+  const file = accessTokenPath(env);
+  writeFileSync(file, token.trim() + '\n', { mode: 0o600 });
   return file;
 }
 
