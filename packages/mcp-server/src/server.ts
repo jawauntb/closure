@@ -1,0 +1,243 @@
+/**
+ * The Closure MCP server — the load layer.
+ *
+ * This is the "load(canon) available to every model" half of the proposal. It
+ * exposes the store to any model that speaks MCP, and it does so over a store
+ * opened READ-ONLY: a model physically cannot call a writer, so
+ * `writer(canon) == {me}` holds by construction rather than by politeness.
+ *
+ * The four tools:
+ *   search        — find records (default tier: canon)
+ *   recent        — the N most recent records
+ *   get           — one record in full, with a provenance header
+ *   send_to_chat  — normalize a URL/text and hand back the markdown WITHOUT
+ *                   storing it. The deliberate "discuss, don't remember"
+ *                   shortcut. The only tool that touches normalize, and it
+ *                   never calls store.capture.
+ *
+ * Each tool delegates to a small exported pure function (`runSearch`, etc.)
+ * that returns the text string, so the formatting is unit-testable without a
+ * transport.
+ */
+import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { Record, Source, SearchResult, Store, Tier } from '@closure/core';
+import { normalize as realNormalize } from '@closure/normalize';
+
+type NormalizeFn = typeof import('@closure/normalize').normalize;
+
+export interface CreateServerOptions {
+  store: Store;
+  /** Injectable for tests. Defaults to the real @closure/normalize normalize. */
+  normalizeFn?: NormalizeFn;
+}
+
+/** A tier selector as the tools accept it, before mapping to the store's shape. */
+type TierArg = 'canon' | 'inbox' | 'all';
+
+/** Map the tool-facing tier arg to the store's `Tier | 'all'`. */
+function toStoreTier(tier: TierArg): Tier | 'all' {
+  return tier;
+}
+
+// ---- formatting helpers (exported so they're unit-testable) ----------------
+
+/** A record's display title: an explicit source title, else its first body line. */
+export function recordTitle(record: Record): string {
+  const title = record.source.title?.trim();
+  if (title) return title;
+  const firstLine = record.body
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return firstLine && firstLine.length > 0 ? clip(firstLine, 100) : '(untitled)';
+}
+
+/** A one-line source descriptor: kind plus the most identifying provenance. */
+export function sourceLine(source: Source): string {
+  const { kind, url, author } = source;
+  const parts: string[] = [kind];
+  if (author) parts.push(author);
+  if (url) parts.push(url);
+  return parts.join(' · ');
+}
+
+/** One list entry: title, source, optional note, id, and a snippet. */
+function formatHit(record: Record, snippet: string): string {
+  const lines = [
+    recordTitle(record),
+    `  source: ${sourceLine(record.source)}`,
+  ];
+  if (record.note) lines.push(`  note: ${record.note}`);
+  lines.push(`  id: ${record.id}`);
+  if (snippet) lines.push(`  ${snippet}`);
+  return lines.join('\n');
+}
+
+function clip(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+// ---- tool bodies (pure: (store/args) -> text) ------------------------------
+
+export interface SearchArgs {
+  query: string;
+  tier?: TierArg;
+  limit?: number;
+}
+
+export function runSearch(store: Store, args: SearchArgs): string {
+  const tier = args.tier ?? 'canon';
+  const limit = args.limit ?? 10;
+  const hits: SearchResult[] = store.search(args.query, { tier: toStoreTier(tier), limit });
+  if (hits.length === 0) {
+    return `No ${tier} records match "${args.query}".`;
+  }
+  const header = `${hits.length} ${tier} result${hits.length === 1 ? '' : 's'} for "${args.query}":`;
+  return [header, '', ...hits.map((h) => formatHit(h.record, h.snippet))].join('\n\n');
+}
+
+export interface RecentArgs {
+  n?: number;
+  tier?: TierArg;
+}
+
+export function runRecent(store: Store, args: RecentArgs): string {
+  const tier = args.tier ?? 'canon';
+  const n = args.n ?? 10;
+  const records = store.recent(n, { tier: toStoreTier(tier) });
+  if (records.length === 0) {
+    return `No ${tier} records yet.`;
+  }
+  const header = `${records.length} most recent ${tier} record${records.length === 1 ? '' : 's'}:`;
+  return [header, '', ...records.map((r) => formatHit(r, ''))].join('\n\n');
+}
+
+export interface GetArgs {
+  id: string;
+}
+
+export function runGet(store: Store, args: GetArgs): string {
+  const record = store.get(args.id);
+  if (!record) {
+    return `No record with id "${args.id}".`;
+  }
+  const header = [
+    `id: ${record.id}`,
+    `tier: ${record.tier}`,
+    `source: ${sourceLine(record.source)}`,
+    `created: ${record.created}`,
+  ];
+  if (record.note) header.push(`note: ${record.note}`);
+  return [header.join('\n'), '', record.body].join('\n');
+}
+
+export interface SendToChatArgs {
+  url?: string;
+  text?: string;
+  note?: string;
+}
+
+/**
+ * Normalize a URL/text into a markdown body and hand it straight back — no
+ * capture, nothing stored. "I don't want it remembered, I want it discussed."
+ */
+export async function runSendToChat(
+  args: SendToChatArgs,
+  normalizeFn: NormalizeFn,
+): Promise<string> {
+  if (!args.url && !args.text) {
+    return 'send_to_chat needs a url or text.';
+  }
+  const { input, warnings } = await normalizeFn({
+    url: args.url,
+    text: args.text,
+    note: args.note,
+  });
+
+  const header = `source: ${sourceLine(input.source)}`;
+  const parts = [header];
+  if (input.note) parts.push(`note: ${input.note}`);
+  if (warnings.length > 0) parts.push(`warnings: ${warnings.join('; ')}`);
+  parts.push('', input.body || '(no content extracted)');
+  return parts.join('\n');
+}
+
+// ---- server assembly -------------------------------------------------------
+
+const tierSchema = z
+  .enum(['canon', 'inbox', 'all'])
+  .describe("Which tier(s) to read. 'canon' is what I've promoted; default 'canon'.");
+
+/**
+ * Build the MCP server with the four tools registered. The store is expected
+ * to have been opened read-only by the caller (see index.ts) — this function
+ * does not enforce that, it just never calls a writer.
+ */
+export function createServer(opts: CreateServerOptions): McpServer {
+  const { store } = opts;
+  const normalizeFn = opts.normalizeFn ?? realNormalize;
+
+  const server = new McpServer({ name: 'closure', version: '0.1.0' });
+
+  server.registerTool(
+    'search',
+    {
+      description:
+        'Search my Closure store (my captured context) for records matching a query. Reads canon by default.',
+      inputSchema: {
+        query: z.string().describe('What to search for.'),
+        tier: tierSchema.optional(),
+        limit: z.number().int().positive().optional().describe('Max results (default 10).'),
+      },
+    },
+    async (args) => ({
+      content: [{ type: 'text', text: runSearch(store, args) }],
+    }),
+  );
+
+  server.registerTool(
+    'recent',
+    {
+      description: 'List the most recently captured records from my Closure store. Reads canon by default.',
+      inputSchema: {
+        n: z.number().int().positive().optional().describe('How many (default 10).'),
+        tier: tierSchema.optional(),
+      },
+    },
+    async (args) => ({
+      content: [{ type: 'text', text: runRecent(store, args) }],
+    }),
+  );
+
+  server.registerTool(
+    'get',
+    {
+      description: 'Fetch one record in full by id: provenance header plus the whole markdown body.',
+      inputSchema: {
+        id: z.string().describe('The record id (as shown by search/recent).'),
+      },
+    },
+    async (args) => ({
+      content: [{ type: 'text', text: runGet(store, args) }],
+    }),
+  );
+
+  server.registerTool(
+    'send_to_chat',
+    {
+      description:
+        "Normalize a URL or text to markdown and return it for discussion WITHOUT storing it. Use when I want something read into the chat but not remembered. At least one of url/text is required.",
+      inputSchema: {
+        url: z.string().optional().describe('A link to fetch and strip to text.'),
+        text: z.string().optional().describe('Raw text to normalize.'),
+        note: z.string().optional().describe('An optional one-line why, carried into the header.'),
+      },
+    },
+    async (args) => ({
+      content: [{ type: 'text', text: await runSendToChat(args, normalizeFn) }],
+    }),
+  );
+
+  return server;
+}

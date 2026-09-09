@@ -1,0 +1,25 @@
+{
+  "name": "@closure/normalize",
+  "version": "0.1.0",
+  "description": "Closure normalize: strip any source to one markdown record with stable provenance.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@closure/core": "*",
+    "turndown": "^7.2.0",
+    "linkedom": "^0.18.5",
+    "@mozilla/readability": "^0.5.0"
+  }
+}

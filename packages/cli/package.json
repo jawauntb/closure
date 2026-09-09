@@ -1,0 +1,21 @@
+{
+  "name": "@closure/cli",
+  "version": "0.1.0",
+  "description": "Closure CLI: capture, promote, search, recent, and the local capture daemon + MCP server launcher.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "closure": "./dist/index.js"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@closure/core": "*",
+    "@closure/normalize": "*",
+    "@closure/mcp-server": "*"
+  }
+}

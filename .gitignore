@@ -1,0 +1,22 @@
+# Build output
+dist/
+*.tsbuildinfo
+
+# Dependencies
+node_modules/
+
+# Derived / rebuildable store artifacts (the markdown itself is the source of truth)
+.closure/index.json
+
+# Local store used for manual testing / the proof gate (never commit personal captures)
+store/
+*.local.store/
+
+# OS / editor
+.DS_Store
+*.log
+
+# iOS build products
+extensions/ios-share/build/
+extensions/ios-share/**/*.xcuserstate
+DerivedData/
