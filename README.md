@@ -76,6 +76,8 @@ node packages/cli/dist/index.js daemon        # http://127.0.0.1:8787
 
 Store location: `$CLOSURE_STORE`, else `~/.closure/store`.
 
+**Note:** If you have Bun installed, the installer will detect and use your real Node binary (Bun's node-shim doesn't support `node:sqlite`). To override the detected Node path, set the `CLOSURE_NODE` environment variable.
+
 ### Superwhisper as a native source
 
 Every Superwhisper dictation is already a folder of `{output.wav, meta.json}` on
