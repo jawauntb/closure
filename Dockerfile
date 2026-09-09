@@ -3,8 +3,11 @@
 # both server/ (the paid backend) and web/ (the marketing site) are visible to
 # COPY. The runtime resolves the marketing site as ../web relative to server/,
 # so we preserve that layout inside the image.
+#
+# node:22-slim (not 20): server/src/records.ts (the hosted store) uses the
+# built-in `node:sqlite` module, which requires Node >= 22.5.
 
-FROM node:20-slim AS build
+FROM node:22-slim AS build
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json* ./
 RUN npm ci
@@ -12,7 +15,7 @@ COPY server/tsconfig.json ./
 COPY server/src ./src
 RUN npm run build
 
-FROM node:20-slim
+FROM node:22-slim
 WORKDIR /app/server
 ENV NODE_ENV=production
 COPY server/package.json server/package-lock.json* ./
