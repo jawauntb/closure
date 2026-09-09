@@ -12,17 +12,25 @@ import { run, type Io } from './run.js';
 import { createDaemon } from './daemon.js';
 
 let root: string;
+let home: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'closure-cli-test-'));
+  home = mkdtempSync(join(tmpdir(), 'closure-cli-home-'));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
+});
 
 function mkIo(): { io: Io; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = {
-    env: { CLOSURE_STORE: root },
+    // CLOSURE_HOME points at a temp dir so license/trial state never touches
+    // the real ~/.closure. These tests don't exercise the license gate; the
+    // built-in 20-capture trial covers everything they do.
+    env: { CLOSURE_STORE: root, CLOSURE_HOME: home },
     out: (s) => out.push(s),
     err: (e) => err.push(e),
     stdin: null,

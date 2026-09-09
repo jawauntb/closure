@@ -25,6 +25,13 @@ import {
   sourceLabel,
 } from './format.js';
 import { DEFAULT_PORT, startDaemon, resolveStoreRoot } from './daemon.js';
+import {
+  buyUrl,
+  bumpTrialState,
+  checkCaptureAllowed,
+  installLicenseKey,
+  verifyLicense,
+} from './license.js';
 
 export interface Io {
   cwd?: string;
@@ -33,6 +40,10 @@ export interface Io {
   err?: (s: string) => void;
   /** stdin text, if piped. Injectable for tests; defaults to reading fd 0. */
   stdin?: string | null;
+  /** Injectable for license-check tests; defaults to global fetch. */
+  fetchImpl?: typeof fetch;
+  /** Injectable clock for license-check tests; defaults to Date.now. */
+  now?: () => number;
 }
 
 interface Ctx {
@@ -40,6 +51,8 @@ interface Ctx {
   out: (s: string) => void;
   err: (s: string) => void;
   stdin: () => string | null;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
 }
 
 const USAGE = `closure — one-click context, any source, any model.
@@ -76,6 +89,8 @@ Commands:
   daemon                  Start the local capture HTTP server.
       --port <n>          Port (default $CLOSURE_PORT or ${DEFAULT_PORT}).
   serve | mcp             Start the MCP server on stdio.
+  license <key>           Install a license key (writes ~/.closure/license).
+  license status          Show the current license state / trial remaining.
   help                    Show this help.
 `;
 
@@ -110,7 +125,7 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       return null;
     }
   };
-  const ctx: Ctx = { env, out, err, stdin };
+  const ctx: Ctx = { env, out, err, stdin, fetchImpl: io.fetchImpl, now: io.now };
 
   const command = argv[0];
   const rest = argv.slice(1);
@@ -145,6 +160,8 @@ export async function run(argv: string[], io: Io = {}): Promise<number> {
       case 'serve':
       case 'mcp':
         return cmdServe(ctx);
+      case 'license':
+        return await cmdLicense(rest, ctx);
       default:
         err(`Unknown command: ${command}`);
         err(USAGE.trimEnd());
@@ -192,6 +209,19 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
     json: { type: 'boolean' },
   });
 
+  // Gate: license or free trial. Refuse outright if the trial is spent or the
+  // installed key doesn't verify. On the trial path we bump the counter AFTER
+  // a successful capture below, so a failed capture doesn't burn a slot.
+  const gate = await checkCaptureAllowed({ env: ctx.env, fetchImpl: ctx.fetchImpl, now: ctx.now });
+  if (!gate.allowed) {
+    if (values.json) {
+      ctx.out(JSON.stringify({ error: gate.reason, message: gate.message }));
+    } else {
+      ctx.err(gate.message);
+    }
+    return 1;
+  }
+
   const url = positionals[0] as string | undefined;
   let text = values.text as string | undefined;
   const htmlFile = values['html-file'] as string | undefined;
@@ -230,6 +260,15 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
   const store = openStore(ctx);
   const result = store.capture(input);
 
+  // Spend a trial slot only on the trial path, and only after the capture
+  // actually landed. A licensed user never touches the trial counter.
+  let trialRemaining: number | undefined;
+  if (gate.reason === 'trial') {
+    const bumped = bumpTrialState(ctx.env, ctx.now);
+    const limit = Number.parseInt(ctx.env.CLOSURE_TRIAL_LIMIT ?? '', 10) || 20;
+    trialRemaining = Math.max(0, limit - bumped.count);
+  }
+
   if (values.json) {
     ctx.out(
       JSON.stringify({
@@ -239,13 +278,66 @@ async function cmdCapture(args: string[], ctx: Ctx): Promise<number> {
         tier: result.record.tier,
         kind: result.record.kind,
         warnings,
+        license: gate.reason === 'license' ? { tier: gate.tier } : undefined,
+        trial: trialRemaining !== undefined ? { remaining: trialRemaining } : undefined,
       }),
     );
     return 0;
   }
 
   ctx.out(formatCaptured(result.record.id, result.deduped, result.whyUpdated, result.record.tier, warnings));
+  if (trialRemaining !== undefined) {
+    if (trialRemaining === 0) {
+      ctx.err(`(trial exhausted — buy a license at ${buyUrl(ctx.env)})`);
+    } else if (trialRemaining <= 5) {
+      ctx.err(`(${trialRemaining} trial captures left — ${buyUrl(ctx.env)})`);
+    }
+  }
   return 0;
+}
+
+async function cmdLicense(args: string[], ctx: Ctx): Promise<number> {
+  const sub = args[0];
+  if (!sub || sub === '-h' || sub === '--help') {
+    ctx.err('usage: closure license <key> | closure license status');
+    return sub ? 0 : 2;
+  }
+  if (sub === 'status') {
+    const { loadLicenseKey, readTrialState, closureHome } = await import('./license.js');
+    const key = loadLicenseKey(ctx.env);
+    if (!key) {
+      const state = readTrialState(ctx.env, ctx.now);
+      const limit = Number.parseInt(ctx.env.CLOSURE_TRIAL_LIMIT ?? '', 10) || 20;
+      ctx.out(`no license installed. trial: ${state.count}/${limit} captures used.`);
+      ctx.out(`buy: ${buyUrl(ctx.env)}`);
+      return 0;
+    }
+    const result = await verifyLicense(key, { env: ctx.env, fetchImpl: ctx.fetchImpl, now: ctx.now });
+    ctx.out(
+      `license: ${result.valid ? 'valid' : 'INVALID'}${result.tier ? ` (tier=${result.tier})` : ''} — via ${result.source}`,
+    );
+    ctx.out(`home: ${closureHome(ctx.env)}`);
+    return result.valid ? 0 : 1;
+  }
+  // Anything else is treated as a key to install.
+  const key = sub;
+  if (!/^CLO-[a-z2-7]+-[a-z2-7]+$/i.test(key)) {
+    ctx.err(`does not look like a Closure license key (expected CLO-<payload>-<sig>): ${key}`);
+    return 2;
+  }
+  const file = installLicenseKey(ctx.env, key);
+  const result = await verifyLicense(key, { env: ctx.env, fetchImpl: ctx.fetchImpl, now: ctx.now });
+  if (result.valid) {
+    ctx.out(`License installed, tier=${result.tier ?? 'unknown'}. (${file})`);
+    return 0;
+  }
+  if (result.source === 'none') {
+    // Server unreachable — key was still installed, verification happens on next capture.
+    ctx.out(`License installed (${file}). Server unreachable; will verify on next capture.`);
+    return 0;
+  }
+  ctx.err(`License installed at ${file} but the server rejected it. Double-check the key.`);
+  return 1;
 }
 
 function cmdMove(args: string[], ctx: Ctx, dir: 'promote' | 'demote'): number {

@@ -76,6 +76,27 @@ node packages/cli/dist/index.js daemon        # http://127.0.0.1:8787
 
 Store location: `$CLOSURE_STORE`, else `~/.closure/store`.
 
+### Licensing
+
+Closure has a **20-capture free trial** — the first 20 `closure capture` runs on a
+machine work without a license key so you can prove it's useful before paying.
+After that, `closure capture` refuses until a valid key is installed. Read
+commands (`search`, `recent`, `list`, `get`, `promote`) are never gated.
+
+```bash
+# buy a key at https://closure.dev/#pricing, then install it:
+closure license CLO-xxxxxxxxxxxx-xxxxxxxx
+
+# check trial usage / license state:
+closure license status
+```
+
+Keys are stored at `$CLOSURE_HOME/license` (default `~/.closure/license`) or read
+from `$CLOSURE_LICENSE_KEY`. Verification hits the license server
+(`$CLOSURE_SERVER_URL`, default `https://closure.up.railway.app`) and caches the
+result for 24 hours, so offline captures keep working for a day after the last
+successful check.
+
 ### Wire the MCP server into a model
 
 Point any MCP client (Claude Desktop, Claude Code, …) at the built server:
