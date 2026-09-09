@@ -211,13 +211,14 @@
       btn.dataset.state = "loading";
       var originalText = btn.textContent;
       var plan = btn.getAttribute("data-checkout-plan") || "pro-monthly";
+      var tier = plan === "pro-lifetime" ? "lifetime" : "monthly";
       btn.textContent = "Redirecting…";
       btn.disabled = true;
 
       fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan: plan }),
+        body: JSON.stringify({ tier: tier }),
       })
         .then(function (res) {
           if (!res.ok) throw new Error("checkout endpoint returned " + res.status);

@@ -21,7 +21,7 @@ import path from 'node:path';
 
 export const TRIAL_LIMIT = 20;
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
-export const DEFAULT_SERVER_URL = 'https://closure.up.railway.app';
+export const DEFAULT_SERVER_URL = 'https://closure-server-production.up.railway.app';
 
 export interface LicenseEnv {
   env: NodeJS.ProcessEnv;

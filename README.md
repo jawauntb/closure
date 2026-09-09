@@ -93,7 +93,7 @@ closure license status
 
 Keys are stored at `$CLOSURE_HOME/license` (default `~/.closure/license`) or read
 from `$CLOSURE_LICENSE_KEY`. Verification hits the license server
-(`$CLOSURE_SERVER_URL`, default `https://closure.up.railway.app`) and caches the
+(`$CLOSURE_SERVER_URL`, default `https://closure-server-production.up.railway.app`) and caches the
 result for 24 hours, so offline captures keep working for a day after the last
 successful check.
 
