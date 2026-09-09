@@ -11,7 +11,12 @@
 //   CLO-<base32url payload>-<base32url hmac>
 //
 // The payload is a compact JSON object, base32url-encoded (no padding):
-//   { v: 1, tier: "pro", iss: <unix seconds>, id: <random hex id>, email: <string> }
+//   { v: 2, tier: "monthly" | "lifetime", iss: <unix seconds>, id: <hex>, email: <string> }
+//
+// Version 1 payloads used tier values "pro" | "cloud" (both mapped to a
+// recurring-subscription model). They are still accepted on verify and
+// normalized to "monthly" so the server can treat them uniformly; new
+// licenses are always issued at v2 with the explicit billing tier.
 //
 // The signature is HMAC-SHA256(payload_base32, LICENSE_SIGNING_SECRET),
 // truncated to 20 bytes and base32url-encoded. Truncation keeps keys shorter
@@ -20,10 +25,10 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-export type LicenseTier = "pro" | "cloud";
+export type LicenseTier = "monthly" | "lifetime";
 
 export interface LicensePayload {
-  v: 1;
+  v: 2;
   tier: LicenseTier;
   iss: number; // unix seconds issued
   id: string; // random id, also used as the store's primary key material
@@ -108,7 +113,7 @@ function sign(payloadB32: string, secret: string): Buffer {
 export function issueLicense({ email, tier }: IssueLicenseInput): IssuedLicense {
   const secret = getSigningSecret();
   const payload: LicensePayload = {
-    v: 1,
+    v: 2,
     tier,
     iss: Math.floor(Date.now() / 1000),
     id: randomBytes(8).toString("hex"),
@@ -152,17 +157,56 @@ export function verifyLicenseSignature(key: string): VerifyResult {
     return { valid: false, reason: "signature mismatch" };
   }
 
-  let payload: LicensePayload;
+  let raw: unknown;
   try {
     const json = base32Decode(payloadB32).toString("utf8");
-    payload = JSON.parse(json) as LicensePayload;
+    raw = JSON.parse(json);
   } catch {
     return { valid: false, reason: "malformed payload encoding" };
   }
 
-  if (payload.v !== 1 || (payload.tier !== "pro" && payload.tier !== "cloud")) {
+  const normalized = normalizePayload(raw);
+  if (!normalized) {
     return { valid: false, reason: "unrecognized payload shape" };
   }
 
-  return { valid: true, payload };
+  return { valid: true, payload: normalized };
+}
+
+// Accept the current v2 shape and the older v1 shape (tier "pro" | "cloud",
+// both of which represented a recurring-subscription model — mapped to
+// "monthly" for uniform handling upstream).
+function normalizePayload(raw: unknown): LicensePayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+
+  if (
+    typeof obj.iss !== "number" ||
+    typeof obj.id !== "string" ||
+    typeof obj.email !== "string"
+  ) {
+    return null;
+  }
+
+  if (obj.v === 2 && (obj.tier === "monthly" || obj.tier === "lifetime")) {
+    return {
+      v: 2,
+      tier: obj.tier,
+      iss: obj.iss,
+      id: obj.id,
+      email: obj.email,
+    };
+  }
+
+  if (obj.v === 1 && (obj.tier === "pro" || obj.tier === "cloud")) {
+    return {
+      v: 2,
+      tier: "monthly",
+      iss: obj.iss,
+      id: obj.id,
+      email: obj.email,
+    };
+  }
+
+  return null;
 }

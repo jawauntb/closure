@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
 import Stripe from "stripe";
-import { issueLicense, verifyLicenseSignature } from "./license.js";
+import { issueLicense, verifyLicenseSignature, type LicenseTier } from "./license.js";
 import * as store from "./store.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +31,22 @@ function getStripe(): Stripe | null {
   return new Stripe(key, { apiVersion: "2024-06-20" });
 }
 
+interface TierConfig {
+  priceEnv: "STRIPE_PRICE_ID" | "STRIPE_LIFETIME_PRICE_ID";
+  mode: "subscription" | "payment";
+}
+
+const TIER_CONFIG: Record<LicenseTier, TierConfig> = {
+  monthly: { priceEnv: "STRIPE_PRICE_ID", mode: "subscription" },
+  lifetime: { priceEnv: "STRIPE_LIFETIME_PRICE_ID", mode: "payment" },
+};
+
+function parseTier(input: unknown): LicenseTier | { error: string } {
+  if (input === undefined || input === null || input === "") return "monthly";
+  if (input === "monthly" || input === "lifetime") return input;
+  return { error: `unknown tier '${String(input)}' — must be 'monthly' or 'lifetime'` };
+}
+
 export function createApp(): Express {
   const app = express();
 
@@ -40,10 +56,18 @@ export function createApp(): Express {
 
   // --- Stripe Checkout ------------------------------------------------------
   app.post("/api/checkout", express.json(), async (req: Request, res: Response) => {
+    const parsed = parseTier(req.body?.tier);
+    if (typeof parsed !== "string") {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const tier: LicenseTier = parsed;
+    const cfg = TIER_CONFIG[tier];
+
     const stripe = getStripe();
-    const priceId = process.env.STRIPE_PRICE_ID;
+    const priceId = process.env[cfg.priceEnv];
     if (!stripe || !priceId) {
-      res.status(503).json({ error: "billing not configured" });
+      res.status(503).json({ error: `billing not configured for ${tier}` });
       return;
     }
 
@@ -55,13 +79,16 @@ export function createApp(): Express {
           : undefined;
 
       const session = await stripe.checkout.sessions.create({
-        mode: "subscription",
+        mode: cfg.mode,
         line_items: [{ price: priceId, quantity: 1 }],
         success_url:
           (req.body?.success_url as string | undefined) ||
           `${base}/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: (req.body?.cancel_url as string | undefined) || `${base}/cancel`,
         customer_email: email,
+        // Metadata so the webhook can recover the tier even if Stripe changes
+        // how modes map. session.mode also tells us, but this is explicit.
+        metadata: { closure_tier: tier },
       });
 
       res.json({ url: session.url });
@@ -112,7 +139,8 @@ export function createApp(): Express {
           console.error("checkout.session.completed with no customer email; cannot issue license");
         } else {
           try {
-            const { key, payload } = issueLicense({ email, tier: "cloud" });
+            const tier = tierFromSession(session);
+            const { key, payload } = issueLicense({ email, tier });
             await store.put({
               key,
               email,
@@ -120,6 +148,8 @@ export function createApp(): Express {
               issuedAt: payload.iss,
               stripeCustomerId:
                 typeof session.customer === "string" ? session.customer : session.customer?.id,
+              // Only recurring subscriptions carry a subscription id; lifetime
+              // one-time payments do not.
               stripeSubscriptionId:
                 typeof session.subscription === "string"
                   ? session.subscription
@@ -131,7 +161,7 @@ export function createApp(): Express {
             // this server has no email credentials configured, and we do not
             // want to pretend delivery happened when it hasn't.
             // eslint-disable-next-line no-console
-            console.log(`issued license ${key} for ${email} (email delivery is a TODO)`);
+            console.log(`issued ${tier} license ${key} for ${email} (email delivery is a TODO)`);
           } catch (err) {
             // eslint-disable-next-line no-console
             console.error("failed to issue/persist license after checkout:", err);
@@ -197,6 +227,16 @@ export function createApp(): Express {
   }
 
   return app;
+}
+
+function tierFromSession(session: Stripe.Checkout.Session): LicenseTier {
+  const meta = session.metadata?.closure_tier;
+  if (meta === "monthly" || meta === "lifetime") return meta;
+  // Fallback: infer from Stripe's session mode. subscription => monthly
+  // (recurring), payment => lifetime (one-time). Anything else defaults to
+  // monthly, which is the safer of the two (server-tracked subscription vs.
+  // permanent license).
+  return session.mode === "payment" ? "lifetime" : "monthly";
 }
 
 function placeholderHtml(): string {
