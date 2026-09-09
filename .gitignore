@@ -8,8 +8,9 @@ node_modules/
 # Derived / rebuildable store artifacts (the markdown itself is the source of truth)
 .closure/index.json
 
-# Local store used for manual testing / the proof gate (never commit personal captures)
-store/
+# Local store used for manual testing / the proof gate (never commit personal
+# captures). Scoped to the repo root so examples/store/ is still tracked.
+/store/
 *.local.store/
 
 # OS / editor

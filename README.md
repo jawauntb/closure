@@ -1,0 +1,174 @@
+# Closure
+
+**One-click context, any source, any model.**
+
+Moving what you're looking at into a model's context is manual, every time: copy,
+switch app, paste, add the one line of framing that says why it matters, repeat —
+and again for the next model, because none of them share context. Closure makes
+that round trip **one operation**: capture anything, add one optional line, and
+it's available to every model you use.
+
+Formally there are two maps and a composition:
+
+```
+capture : World → Store        (share sheet, browser extension, CLI, hooks)
+load    : Store → Model        (MCP server)
+closure = load ∘ capture
+
+invariants:
+  hash(normalize(x)) == hash(normalize(x))     -- same thing, same record (idempotent)
+  canon ⊆ store, writer(canon) == {me}         -- single writer; agents read, I write
+  load(canon) available to every model         -- no per-model re-explaining
+  outputs ⊆ captures                           -- a harness output is a record too
+  ∀ harness h: load_h(canon) ⊇ outputs_of(¬h)  -- the fixed point across harnesses
+```
+
+If the invariants hold, the tool works. They're enforced in code and checked by
+tests, not left to convention.
+
+## The four layers
+
+1. **Capture** — an iOS Share Sheet extension and a browser extension (and the
+   `closure` CLI, and harness hooks). Input is anything a share sheet hands over:
+   a URL, a selection, a screenshot, a PDF, a tweet. One optional field: a single
+   line from you saying *why* this matters — the most valuable byte in the system
+   and the only one a model can't reconstruct.
+2. **Normalize** — strip the page to clean markdown, keep the source (URL, author,
+   date), resolve X links to the full post, caption screenshots. Same input →
+   same content hash → no duplicate. That's the idempotence.
+3. **Store** — a plain **folder of markdown**. Two tiers: *inbox* (captures land
+   here automatically) and *canon* (the context doc only you write to). Promotion
+   from inbox to canon is one command. Models read canon by default. Nothing is
+   locked in — it's just files you own, so nothing is lost if the tool dies.
+4. **Load** — an **MCP server** exposing the store to any model that speaks MCP.
+   Tools: `search`, `recent`, `get`, and `send_to_chat` (discuss without
+   remembering).
+
+### Outputs are captures (the harness dimension)
+
+A skill you build in Claude Code should be visible in Claude chat without digging
+through past chats. That only works if every harness reads the same canon and
+writes its outputs back to it. So an output — a skill, a decision, a correction —
+is a first-class record with `kind: output` and provenance (`harness`, `path`, …).
+Harness hooks capture outputs to **inbox** (never canon: you keep the pen), and a
+correction promoted to canon fixes every harness at once. See
+[docs/HARNESS_DIMENSION.md](docs/HARNESS_DIMENSION.md).
+
+## Quickstart
+
+```bash
+# build the workspace
+npm install && npm run build
+
+# capture (CLI). After `npm link -w @closure/cli`, `closure` is on your PATH;
+# otherwise call the built bin directly:
+node packages/cli/dist/index.js capture https://example.com/post --why "leading indicator"
+node packages/cli/dist/index.js capture --text "raw note" --why "why it matters"
+
+# see what's captured, promote to canon (the single-writer step)
+node packages/cli/dist/index.js recent --tier inbox
+node packages/cli/dist/index.js promote <id>
+node packages/cli/dist/index.js search "leading indicator"
+
+# run the local capture daemon (the browser/iOS extensions POST to it)
+node packages/cli/dist/index.js daemon        # http://127.0.0.1:8787
+```
+
+Store location: `$CLOSURE_STORE`, else `~/.closure/store`.
+
+### Wire the MCP server into a model
+
+Point any MCP client (Claude Desktop, Claude Code, …) at the built server:
+
+```json
+{
+  "mcpServers": {
+    "closure": {
+      "command": "node",
+      "args": ["/absolute/path/to/closure/packages/mcp-server/dist/bin.js"],
+      "env": { "CLOSURE_STORE": "~/.closure/store" }
+    }
+  }
+}
+```
+
+The server opens the store **read-only** — a model physically cannot write canon.
+
+### Browser extension
+
+`extensions/browser/` — load unpacked (`chrome://extensions` → Developer mode →
+Load unpacked). It POSTs to the daemon. See its README.
+
+## Repository layout
+
+```
+closure/
+  packages/
+    core/         record schema, content hash, single-writer markdown store
+    normalize/    any source → one markdown record (Readability, X oEmbed, OCR hook)
+    mcp-server/   the load layer (search/recent/get/send_to_chat), read-only
+    cli/          the `closure` CLI + local capture daemon
+  extensions/
+    browser/      Manifest V3 capture extension
+    ios-share/    iOS Share Sheet extension scaffold (+ Shortcuts path)
+  web/            the marketing landing page (static)
+  server/         Closure Pro/Cloud backend — Stripe + license keys (Railway/Doppler)
+  docs/           ARCHITECTURE, PROOF_GATE, HARNESS_DIMENSION
+  examples/       example store (canon/inbox markdown records)
+```
+
+## The record
+
+Each capture is one markdown file with YAML-compatible frontmatter. Example:
+
+```markdown
+---
+schema: "closure/record@2"
+id: "c913cb090ea15d2a"
+hash: "c913cb090ea15d2a…"
+kind: "output"
+tier: "canon"
+why: "reuse this primer across harnesses"
+source:
+  medium: "text"
+provenance:
+  harness: "claude-code"
+  path: "skills/thematic-primer/SKILL.md"
+  captured_at: "2026-09-09T11:00:00.000Z"
+---
+
+# skill: thematic-primer
+Build an investment primer from a dump.
+```
+
+Full schema and the enforcement of each invariant: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## How this breaks (read this)
+
+- **Thin moat.** Claude in Chrome exists. Raycast, Readwise, an iOS Shortcut, and
+  a Notion database already do ~70% of this. The 30% that's new is the
+  single-writer canon plus the MCP load layer — a weekend for anyone who wants it.
+- **The labs will eat it.** Cross-model context is what the memory teams would
+  absorb the moment it matters. That's why the store is a plain folder of
+  markdown: when the tool dies, nothing is lost.
+- **Promotion is the bottleneck.** If moving inbox → canon is more than a flick,
+  the inbox rots and models read a stale canon — the status quo, relocated.
+- **Screenshots are hard.** OCR on charts comes out as noise, so charts stay
+  images with a caption you write.
+- **Revenue.** A personal tool with indie-app economics, not company economics.
+  If the goal is never re-explaining yourself to a model again, it's worth a
+  weekend. See [docs/PROOF_GATE.md](docs/PROOF_GATE.md).
+
+## Status
+
+The pipeline (capture → normalize → store → load), the CLI + daemon, the MCP
+server, the browser extension, the iOS scaffold, and the landing page + billing
+backend are built and tested (`npm test`). The proof gate — two weeks, ≥50
+captures, zero re-explanations — is the next thing to run, not a claim already
+made.
+
+Build the closure. Then see if it's a business.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

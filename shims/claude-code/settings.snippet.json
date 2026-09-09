@@ -1,0 +1,19 @@
+{
+  "//": "Merge this hooks block into your repo's .claude/settings.json. Paths are relative to the repo root. Verify the hook-event names against current Claude Code docs.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": ".claude/closure/session-start.sh" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": ".claude/closure/capture-outputs.sh" }
+        ]
+      }
+    ]
+  }
+}
