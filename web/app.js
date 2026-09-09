@@ -191,7 +191,7 @@
    * Checkout button — POST /api/checkout, expect { url }, redirect there.
    * Falls back to #waitlist / mailto if the endpoint 404s or errors.
    * ------------------------------------------------------------------- */
-  var checkoutBtn = document.getElementById("checkoutBtn");
+  var checkoutBtns = document.querySelectorAll("[data-checkout-plan]");
   var FALLBACK_HASH = "#waitlist";
   var FALLBACK_MAILTO = "mailto:hello@closure.sh?subject=Closure%20Pro%20waitlist";
 
@@ -205,18 +205,19 @@
     }
   }
 
-  if (checkoutBtn) {
-    checkoutBtn.addEventListener("click", function () {
-      if (checkoutBtn.dataset.state === "loading") return;
-      checkoutBtn.dataset.state = "loading";
-      var originalText = checkoutBtn.textContent;
-      checkoutBtn.textContent = "Redirecting…";
-      checkoutBtn.disabled = true;
+  checkoutBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      if (btn.dataset.state === "loading") return;
+      btn.dataset.state = "loading";
+      var originalText = btn.textContent;
+      var plan = btn.getAttribute("data-checkout-plan") || "pro-monthly";
+      btn.textContent = "Redirecting…";
+      btn.disabled = true;
 
       fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan: "pro-monthly" }),
+        body: JSON.stringify({ plan: plan }),
       })
         .then(function (res) {
           if (!res.ok) throw new Error("checkout endpoint returned " + res.status);
@@ -230,13 +231,13 @@
           }
         })
         .catch(function () {
-          checkoutBtn.textContent = originalText;
-          checkoutBtn.disabled = false;
-          checkoutBtn.dataset.state = "idle";
+          btn.textContent = originalText;
+          btn.disabled = false;
+          btn.dataset.state = "idle";
           fallbackToWaitlist();
         });
     });
-  }
+  });
 
   /* ---------------------------------------------------------------------
    * Footer year

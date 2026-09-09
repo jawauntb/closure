@@ -2,9 +2,11 @@
 
 The paid tier's backend: it serves the marketing site (`../web`), runs **Stripe
 Checkout**, issues and verifies **signed license keys**, and deploys to
-**Railway**. The open core (CLI, MCP server, browser extension, your folder of
-markdown) stays free and local — this server only gates the hosted conveniences
-(sync, the native iOS app, backup).
+**Railway**. Closure is sold at two prices — **$8 / month** or **$200 once
+(lifetime, all future updates included)** — and this server issues the license
+the CLI and extensions verify before capturing. Your store itself stays a plain
+folder of markdown you own; the license controls the software that writes into
+it, not the files themselves.
 
 Nothing here fabricates a payment or a key. Without real Stripe credentials the
 billing endpoints return `503 { "error": "billing not configured" }` on
