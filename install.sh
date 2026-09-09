@@ -17,6 +17,8 @@ echo "→ building packages…"
 npm run build
 
 echo "→ linking the closure CLI onto your PATH…"
+# Clean up any existing closure wrapper from a prior install before npm link
+rm -f /usr/local/bin/closure
 npm link -w @closure/cli || {
   echo "  (npm link failed — you can still run: node $HERE/packages/cli/dist/index.js)"
   exit 1
