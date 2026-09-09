@@ -125,6 +125,27 @@ conversations. Records stay in `~/.closure/store` on this machine only.
 Cloud sync (when it ships) will never sync raw iMessage records without
 envelope encryption.
 
+### Menu-bar quick search
+
+`closure/apps/menubar/` is a small macOS menu-bar app: press **⌘⇧K**, a
+Spotlight/Raycast-style palette opens centered on screen, type, see results
+as you type, hit Enter to open the record. That's the "I pull down on my
+phone and it's all there" UX applied to your Closure store — no terminal, no
+re-typing what you already said once.
+
+```bash
+cd closure/apps/menubar
+swift build -c release
+cp -R build/ClosureMenuBar.app /Applications/   # or use the prebuilt bundle
+open /Applications/ClosureMenuBar.app
+```
+
+It's a thin GUI shell: it shells out to `closure search --tier all --json`
+and renders whatever comes back — the CLI stays the one source of truth for
+search. See [apps/menubar/README.md](apps/menubar/README.md) for the full
+build/install steps and how to grant the hotkey its Accessibility
+permission.
+
 ### Licensing
 
 Closure has a **20-capture free trial** — the first 20 `closure capture` runs on a
@@ -178,6 +199,8 @@ closure/
     normalize/    any source → one markdown record (Readability, X oEmbed, OCR hook)
     mcp-server/   the load layer (search/recent/get/send_to_chat), read-only
     cli/          the `closure` CLI + local capture daemon
+  apps/
+    menubar/      macOS menu-bar quick-search app (SwiftUI, shells out to the CLI)
   extensions/
     browser/      Manifest V3 capture extension
     ios-share/    iOS Share Sheet extension scaffold (+ Shortcuts path)

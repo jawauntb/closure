@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Closure Quick Search</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.closure.menubar</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleExecutable</key>
+	<string>ClosureMenuBar</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<!-- No Dock icon / app switcher entry: pure menu-bar accessory app.
+	     The running app also sets this at runtime via
+	     NSApp.setActivationPolicy(.accessory), which is what actually takes
+	     effect for a bare SwiftPM executable (no Info.plist is embedded in
+	     that case). This key matters only if you bundle the built binary
+	     into a real .app (see README) instead of running it directly. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Local-only. No analytics, no network calls.</string>
+</dict>
+</plist>
