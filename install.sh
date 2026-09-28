@@ -85,7 +85,9 @@ Try it:
   closure recent --tier inbox
   closure promote <id>
   closure search "…"
-  closure daemon        # localhost capture endpoint for the browser/iOS extensions
+  closure daemon        # localhost capture endpoint for the browser/iOS extensions, and
+                        # this device's Closure as an MCP at http://127.0.0.1:8787/mcp
+                        # (lattice-animal pages on this device use it)
 
 Wire it into an MCP client (Claude Desktop / Code) — add to your MCP config:
   {

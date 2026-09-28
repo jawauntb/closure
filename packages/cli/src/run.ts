@@ -110,9 +110,15 @@ Commands:
   get <id>                Show a record's provenance and body.
       --json              Emit JSON.
   path                    Print the resolved store root.
-  daemon                  Start the local capture HTTP server.
+  daemon                  Start the local capture + MCP HTTP server (this device's Closure).
       --port <n>          Port (default $CLOSURE_PORT or ${DEFAULT_PORT}).
+                          POST /mcp is Closure as an MCP server for this device only
+                          (loopback peer, allowlisted browser origins; read-only).
+                          $CLOSURE_MCP=off turns it off. $CLOSURE_ALLOWED_ORIGINS adds origins.
   serve | mcp             Start the MCP server on stdio.
+                          It also calls the lattice animals (lattice_ask, lattice_fields,
+                          lattice_field); $CLOSURE_LATTICE=off disables, $CLOSURE_LATTICE_URL
+                          points at another deployment.
   superwhisper-import     Ingest every Superwhisper dictation folder into the store.
       --dir <path>        Recordings dir override (default: iCloud → local).
       --watch             Run a watcher and ingest new dictations as they land.
@@ -753,7 +759,10 @@ async function cmdDaemon(args: string[], ctx: Ctx): Promise<number> {
   const root = resolveStoreRoot(ctx.env);
   const server = startDaemon(port, root);
   server.on('listening', () => {
-    ctx.err(`closure capture daemon listening on http://127.0.0.1:${port}  (store: ${root})`);
+    ctx.err(`closure daemon listening on http://127.0.0.1:${port}  (store: ${root})`);
+    if (!['off', '0', 'false', 'no'].includes((ctx.env.CLOSURE_MCP ?? '').trim().toLowerCase())) {
+      ctx.err(`  MCP (this device only, read-only): http://127.0.0.1:${port}/mcp`);
+    }
   });
   // Keep the process alive until the server closes (Ctrl-C).
   return await new Promise<number>((resolve) => {

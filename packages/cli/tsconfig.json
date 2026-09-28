@@ -4,7 +4,7 @@
     "rootDir": "./src",
     "outDir": "./dist"
   },
-  "references": [{ "path": "../core" }, { "path": "../normalize" }],
+  "references": [{ "path": "../core" }, { "path": "../normalize" }, { "path": "../mcp-server" }],
   "include": ["src/**/*"],
   "exclude": ["dist", "**/*.test.ts"]
 }

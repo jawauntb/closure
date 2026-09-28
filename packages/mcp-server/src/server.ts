@@ -6,7 +6,7 @@
  * opened READ-ONLY: a model physically cannot call a writer, so
  * `writer(canon) == {me}` holds by construction rather than by politeness.
  *
- * The four tools:
+ * The four store tools (plus lattice_* when the lattice animals are enabled):
  *   search        — find records (default tier: canon)
  *   recent        — the N most recent records
  *   get           — one record in full, with a provenance header
@@ -23,6 +23,12 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Record, SearchResult, Store, Tier } from '@closure/core';
 import { normalize as realNormalize } from '@closure/normalize';
+import {
+  runLatticeAsk,
+  runLatticeField,
+  runLatticeFields,
+  type LatticeBinding,
+} from './lattice.js';
 
 type NormalizeFn = typeof import('@closure/normalize').normalize;
 
@@ -30,6 +36,11 @@ export interface CreateServerOptions {
   store: Store;
   /** Injectable for tests. Defaults to the real @closure/normalize normalize. */
   normalizeFn?: NormalizeFn;
+  /**
+   * The lattice animals, as an MCP server this one calls (see lattice.ts).
+   * Omit to leave the lattice tools out entirely.
+   */
+  lattice?: LatticeBinding;
 }
 
 /** A tier selector as the tools accept it, before mapping to the store's shape. */
@@ -247,5 +258,65 @@ export function createServer(opts: CreateServerOptions): McpServer {
     }),
   );
 
+  const { lattice } = opts;
+  if (lattice) registerLatticeTools(server, lattice);
+
   return server;
+}
+
+/**
+ * The lattice-animal tools. Closure is the MCP client here: each tool is one
+ * call to the lattice server, and `save: true` files the reply in the INBOX
+ * (never canon) as a `kind: output` record.
+ */
+function registerLatticeTools(server: McpServer, lattice: LatticeBinding): void {
+  const save = z
+    .boolean()
+    .optional()
+    .describe('Remember the reply: file it in my inbox as an output record. Default false (discuss, don\'t remember).');
+  const why = z.string().optional().describe('With save: the one line saying why this is worth keeping.');
+
+  server.registerTool(
+    'lattice_fields',
+    {
+      description:
+        'List the live lattice animals open to agents right now (their codes, bodies and Bennett stages). Use a code with lattice_field.',
+      inputSchema: {},
+    },
+    async () => ({ content: [{ type: 'text', text: await runLatticeFields(lattice.client) }] }),
+  );
+
+  server.registerTool(
+    'lattice_ask',
+    {
+      description:
+        'Ask the lattice animals a question: the whole field, the app (its deploys, repo, checker), or the connectome. They answer in their own voice and may ask something back.',
+      inputSchema: {
+        question: z.string().describe('1 to 600 characters.'),
+        to: z.enum(['field', 'app', 'connectome']).optional().describe('Who answers (default: the field).'),
+        save,
+        why,
+      },
+    },
+    async (args) => ({ content: [{ type: 'text', text: await runLatticeAsk(lattice, args) }] }),
+  );
+
+  server.registerTool(
+    'lattice_field',
+    {
+      description:
+        "Reach one live lattice animal by its code: look (its bodies and stages), watch (its log), talk (say something; its minds answer as themselves), press (ask its cells to press a control; they vote and may refuse).",
+      inputSchema: {
+        field: z.string().describe('The instance code, from lattice_fields.'),
+        action: z.enum(['look', 'talk', 'watch', 'press']),
+        text: z.string().optional().describe('talk: what to say (1 to 600 characters).'),
+        to: z.string().optional().describe('talk/press: who answers — field (default), app, connectome, body:<species>, mind:<n>.'),
+        control: z.string().optional().describe('press: the control (pause, resume, reseed, morph, …).'),
+        arg: z.string().optional().describe('press: the control\'s argument (a shape for morph).'),
+        save,
+        why,
+      },
+    },
+    async (args) => ({ content: [{ type: 'text', text: await runLatticeField(lattice, args) }] }),
+  );
 }

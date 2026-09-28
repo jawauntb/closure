@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Store } from '@closure/core';
 import { run, type Io } from './run.js';
 import { createDaemon } from './daemon.js';
+import { createLocalMcpHandler } from '@closure/mcp-server';
 
 let root: string;
 let home: string;
@@ -252,6 +253,56 @@ describe('capture daemon', () => {
 
       const health = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as { inbox: number };
       expect(health.inbox).toBe(1);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
+
+describe('the daemon is this device\'s Closure: capture + MCP on one port', () => {
+  it('mounts /mcp beside /capture; capture keeps its open CORS, /mcp never gets it', async () => {
+    const store = new Store(root);
+    const canon = store.capture({ body: 'canon note about lattice animals', source: { medium: 'text' } });
+    store.promote(canon.record.id);
+    const mcp = createLocalMcpHandler({ storeRoot: root, env: { CLOSURE_LATTICE: 'off' } });
+    const server = createDaemon(store, { mcp });
+    await new Promise<void>((r) => server.listen(0, r));
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+
+      const list = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      const tools = ((await list.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name).sort();
+      expect(tools).toEqual(['get', 'recent', 'search', 'send_to_chat']); // lattice off → no lattice_*
+      expect(list.headers.get('access-control-allow-origin')).toBeNull();
+
+      const health = (await (await fetch(`${base}/health`)).json()) as { mcp: string | null; canon: number };
+      expect(health.mcp).toBe('/mcp');
+      expect(health.canon).toBe(1);
+
+      const cap = await fetch(`${base}/capture`, { method: 'OPTIONS' });
+      expect(cap.headers.get('access-control-allow-origin')).toBe('*');
+
+      const evil = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' });
+      expect(evil.status).toBe(403);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('without an mcp handler, /mcp is a 404 and health says so', async () => {
+    const server = createDaemon(new Store(root));
+    await new Promise<void>((r) => server.listen(0, r));
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      expect((await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: '{}' })).status).toBe(404);
+      expect(((await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as { mcp: unknown }).mcp).toBeNull();
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

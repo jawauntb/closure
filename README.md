@@ -187,6 +187,28 @@ Point any MCP client (Claude Desktop, Claude Code, …) at the built server:
 
 The server opens the store **read-only** — a model physically cannot write canon.
 
+### Closure and the lattice animals
+
+The [lattice animals](https://github.com/jawauntb/lattice-animal) and Closure
+call each other over MCP.
+
+**They call Closure.** `closure daemon` serves this device's Closure as an MCP
+server too: `POST http://127.0.0.1:8787/mcp` (the same read-only tools, over
+Streamable HTTP). Every open lattice-animal page finds it and its minds search
+your **canon** through it (never the inbox; what they keep lands in the inbox
+until you promote it). A device with no daemon still works: each page carries
+its own Closure in the browser. It answers this device only: loopback peer,
+loopback `Host`, and allowlisted browser origins (`CLOSURE_ALLOWED_ORIGINS` adds
+more; `CLOSURE_MCP=off` turns it off).
+
+**Closure calls them.** The MCP server (stdio or `/mcp`) also has
+`lattice_fields`, `lattice_ask` and `lattice_field`, so any model connected to
+Closure can talk to the minds without a second connector. Add `save: true` and
+the reply is filed in your inbox as an output record (`harness: lattice-animal`).
+`CLOSURE_LATTICE=off` removes the tools; `CLOSURE_LATTICE_URL` points at another
+deployment (or a local one, `http://127.0.0.1:3000/mcp`). See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#closure-and-the-lattice-animals-both-directions).
+
 ### Browser extension
 
 `extensions/browser/` — load unpacked (`chrome://extensions` → Developer mode →
@@ -199,7 +221,8 @@ closure/
   packages/
     core/         record schema, content hash, single-writer markdown store
     normalize/    any source → one markdown record (Readability, X oEmbed, OCR hook)
-    mcp-server/   the load layer (search/recent/get/send_to_chat), read-only
+    mcp-server/   the load layer (search/recent/get/send_to_chat), read-only; stdio + HTTP
+                  (/mcp on the daemon); lattice_* tools call the lattice animals
     cli/          the `closure` CLI + local capture daemon
   apps/
     menubar/      macOS menu-bar quick-search app (SwiftUI, shells out to the CLI)

@@ -121,5 +121,51 @@ An MCP stdio server, opened over a read-only store. Four tools:
   text, why, harness, path, model, session, device, os, title, author}`; legacy
   `note`/`app` accepted), `GET /health`, `GET /recent`. Loopback-bound, CORS open
   for localhost dev tools. It is the single writer for extension captures.
-- **MCP** — the `.mcp.json` snippet in the top-level README.
+- **MCP** — the `.mcp.json` snippet in the top-level README (stdio), or
+  `POST http://127.0.0.1:8787/mcp` (Streamable HTTP, served by the daemon; see
+  below).
 - **Harness hooks** — see [HARNESS_DIMENSION.md](HARNESS_DIMENSION.md).
+
+## Closure and the lattice animals, both directions
+
+Closure is an MCP **server** (above) and, for the lattice animals, an MCP
+**client**. The lattice animals (github.com/jawauntb/lattice-animal) are the
+other half: an MCP server (`ask_the_minds`, `list_fields`,
+`field_look|talk|press|watch`) whose pages each carry their own Closure.
+
+**Lattice animal → Closure (the device's own load layer).**
+`closure daemon` also serves `POST /mcp`, the same tools over the same
+**read-only** store, stateless (one JSON-RPC message per POST, JSON reply). A
+lattice-animal page on this device finds it (`GET /health` says `"mcp": "/mcp"`)
+and calls it; on a device with no daemon the page uses its own copy
+(`public/closure-local.js` in that repo: IndexedDB, the same `closure/record@2`
+schema and the same content hash, so ids agree). Canon is private, so `/mcp` is
+stricter than the capture routes:
+
+1. the peer must be loopback (the daemon may listen on the LAN for an iPhone's
+   `/capture`; canon is never served there);
+2. the `Host` header must be a loopback name (DNS rebinding);
+3. a browser `Origin`, when present, must be allowlisted (the lattice-animal
+   site and `localhost:3000` by default; `CLOSURE_ALLOWED_ORIGINS` adds more).
+   CORS is echoed for those origins only, never `*`, and Private Network Access
+   preflights are answered. Non-browser clients send no `Origin` and pass.
+
+`CLOSURE_MCP=off` turns the endpoint off. Tests: `http.test.ts`,
+`run.test.ts` → *the daemon is this device's Closure*.
+
+**Closure → lattice animal (Closure calls the minds).** The stdio and HTTP
+servers register three more tools when the lattice is enabled (the default):
+
+- `lattice_fields()` — the live fields open to agents.
+- `lattice_ask(question, to?, save?, why?)` — `ask_the_minds`.
+- `lattice_field(field, action, text?, to?, control?, arg?, save?, why?)` —
+  `field_look|talk|watch|press` on one instance.
+
+`CLOSURE_LATTICE=off` removes them; `CLOSURE_LATTICE_URL` points at another
+deployment (https, or http to loopback). A reply is remembered only with
+`save: true`, and then only as `kind: output`, `provenance.harness:
+lattice-animal`, in the **inbox** (outputs are captures; hooks-style, never
+canon). The write goes through an `InboxSink` that can `capture` and nothing
+else, opened lazily, so the load layer's store handle stays read-only and
+`writer(canon) == {me}` still holds. `CLOSURE_LATTICE_SAVE=off` removes the
+sink. Tests: `lattice.test.ts`.

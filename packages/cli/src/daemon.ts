@@ -13,6 +13,7 @@ import path from 'node:path';
 import { Store } from '@closure/core';
 import { normalize } from '@closure/normalize';
 import type { RawInput } from '@closure/normalize';
+import { createLocalMcpHandler, MCP_PATH } from '@closure/mcp-server';
 import { snippetOf, titleOf, sourceLabel } from './format.js';
 
 export const DEFAULT_PORT = 8787;
@@ -20,6 +21,12 @@ export const DEFAULT_PORT = 8787;
 export interface DaemonOptions {
   /** Bound to normalize; lets tests inject an offline fetch. Optional. */
   fetchImpl?: typeof fetch;
+  /**
+   * The MCP endpoint (POST /mcp), from @closure/mcp-server. It brings its own
+   * loopback/Origin guard and CORS, so the daemon routes to it BEFORE setting
+   * its own permissive headers. Absent → /mcp is a 404.
+   */
+  mcp?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>;
 }
 
 /** Resolve the store root the same way the rest of the CLI does. */
@@ -90,9 +97,17 @@ interface CaptureBody {
  */
 export function createDaemon(store: Store, opts: DaemonOptions = {}): Server {
   const server = createServer((req, res) => {
-    setCors(res);
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+    if (opts.mcp && url.pathname === MCP_PATH) {
+      opts.mcp(req, res).catch((err: unknown) => {
+        if (!res.headersSent) sendJson(res, 500, { ok: false, error: (err as Error).message });
+        else res.end();
+      });
+      return;
+    }
+    setCors(res);
 
     if (method === 'OPTIONS') {
       res.writeHead(204);
@@ -165,6 +180,7 @@ async function handle(
   if (method === 'GET' && url.pathname === '/health') {
     sendJson(res, 200, {
       ok: true,
+      mcp: opts.mcp ? MCP_PATH : null,
       canon: store.list({ tier: 'canon' }).length,
       inbox: store.list({ tier: 'inbox' }).length,
     });
@@ -198,7 +214,9 @@ async function handle(
 export function startDaemon(port: number, storeRoot?: string, opts: DaemonOptions = {}): Server {
   const root = storeRoot ?? resolveStoreRoot();
   const store = new Store(root);
-  const server = createDaemon(store, opts);
+  const mcpOff = ['off', '0', 'false', 'no'].includes((process.env.CLOSURE_MCP ?? '').trim().toLowerCase());
+  const mcp = opts.mcp ?? (mcpOff ? undefined : createLocalMcpHandler({ storeRoot: root }));
+  const server = createDaemon(store, { ...opts, mcp });
   server.listen(port);
   return server;
 }
